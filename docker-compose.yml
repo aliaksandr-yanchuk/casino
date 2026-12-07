@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: wallet
+      POSTGRES_PASSWORD: wallet
+      POSTGRES_DB: wallet
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "wallet"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    ports:
+      - "16686:16686" # UI
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+
+  wallet:
+    build: { context: ., args: { SERVICE: wallet } }
+    environment:
+      DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet
+    ports: ["3001:3001"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  game:
+    build: { context: ., args: { SERVICE: game } }
+    ports: ["3002:3002"]
+    depends_on: [wallet]
