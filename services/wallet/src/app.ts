@@ -1,8 +1,15 @@
 import Fastify from 'fastify';
 import type pg from 'pg';
 import { z, ZodError } from 'zod';
-import { CreditRequest, DebitRequest, DepositRequest, PlayerParams, type ErrorResponse } from '@casino/shared';
-import { credit, debit, deposit, getBalance, WalletError } from './ledger.ts';
+import {
+  CreditRequest,
+  DebitRequest,
+  DepositRequest,
+  PlayerParams,
+  RollbackRequest,
+  type ErrorResponse,
+} from '@casino/shared';
+import { credit, debit, deposit, getBalance, rollback, WalletError } from './ledger.ts';
 
 export function buildApp(pool: pg.Pool, logLevel = 'info') {
   const app = Fastify({ logger: { level: logLevel } });
@@ -31,6 +38,8 @@ export function buildApp(pool: pg.Pool, logLevel = 'info') {
   app.post('/debit', async (req) => debit(pool, DebitRequest.parse(req.body)));
 
   app.post('/credit', async (req) => credit(pool, CreditRequest.parse(req.body)));
+
+  app.post('/rollback', async (req) => rollback(pool, RollbackRequest.parse(req.body)));
 
   app.setErrorHandler((err, req, reply) => {
     const send = (status: number, error: ErrorResponse['error']) => reply.code(status).send({ error });

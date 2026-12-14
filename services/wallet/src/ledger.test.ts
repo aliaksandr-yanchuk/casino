@@ -1,50 +1,16 @@
-import { randomUUID } from 'node:crypto';
-import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildApp } from './app.ts';
-import { config } from './config.ts';
+import {
+  app,
+  closeTestApp,
+  ledgerState,
+  moneyBody,
+  newFundedPlayer,
+  newId,
+  pool,
+  post,
+} from './test-helpers.ts';
 
-const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
-const app = buildApp(pool, 'silent');
-
-afterAll(async () => {
-  await app.close();
-  await pool.end();
-});
-
-// Every test uses fresh IDs, so tests never see each other's data and need no cleanup.
-const newId = (prefix: string) => `${prefix}-${randomUUID()}`;
-
-const post = (url: string, payload: object) => app.inject({ method: 'POST', url, payload });
-
-async function newFundedPlayer(amount: number): Promise<string> {
-  const playerId = newId('player');
-  const res = await post(`/players/${playerId}/deposit`, {
-    transactionId: newId('dep'),
-    amount,
-    currency: 'EUR',
-  });
-  expect(res.statusCode).toBe(200);
-  return playerId;
-}
-
-function debitBody(playerId: string, amount: number, transactionId = newId('tx')) {
-  return { transactionId, roundId: newId('round'), playerId, amount, currency: 'EUR' };
-}
-
-// The core ledger invariant: cached balance = sum of entries. Returns state for assertions.
-async function ledgerState(playerId: string) {
-  const { rows } = await pool.query<{ balance: string; sum: string; entries: string }>(
-    `SELECT a.balance, COALESCE(SUM(e.amount), 0)::bigint AS sum, COUNT(e.id) AS entries
-       FROM accounts a LEFT JOIN ledger_entries e USING (player_id)
-      WHERE a.player_id = $1
-      GROUP BY a.balance`,
-    [playerId],
-  );
-  const row = rows[0]!;
-  expect(row.balance).toBe(row.sum);
-  return { balance: Number(row.balance), entries: Number(row.entries) };
-}
+afterAll(closeTestApp);
 
 describe('deposit and balance', () => {
   it('deposits create the account and add to the balance', async () => {
@@ -79,29 +45,32 @@ describe('deposit and balance', () => {
 describe('debit and credit', () => {
   it('debit and credit move money and return the balance after', async () => {
     const playerId = await newFundedPlayer(1000);
-    const d = await post('/debit', debitBody(playerId, 100));
+    const won = newId('round');
+    const d = await post('/debit', moneyBody(playerId, 100, won));
     expect(d.statusCode).toBe(200);
     expect(d.json().balance).toEqual({ amount: 900, currency: 'EUR' });
-
-    const c = await post('/credit', debitBody(playerId, 250));
+    const c = await post('/credit', moneyBody(playerId, 250, won));
     expect(c.json().balance).toEqual({ amount: 1150, currency: 'EUR' });
 
-    const zero = await post('/credit', debitBody(playerId, 0)); // lost round
+    const lost = newId('round');
+    await post('/debit', moneyBody(playerId, 100, lost));
+    const zero = await post('/credit', moneyBody(playerId, 0, lost)); // lost round still closes
     expect(zero.statusCode).toBe(200);
-    expect(await ledgerState(playerId)).toEqual({ balance: 1150, entries: 4 });
+    expect(zero.json().balance).toEqual({ amount: 1050, currency: 'EUR' });
+    expect(await ledgerState(playerId)).toEqual({ balance: 1050, entries: 5 });
   });
 
   it('rejects invalid amounts', async () => {
     const playerId = await newFundedPlayer(1000);
     for (const amount of [1.5, -100, 0]) {
-      const res = await post('/debit', debitBody(playerId, amount));
+      const res = await post('/debit', moneyBody(playerId, amount));
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('VALIDATION_ERROR');
     }
   });
 
   it('returns 404 when debiting an unknown player', async () => {
-    const res = await post('/debit', debitBody(newId('nobody'), 100));
+    const res = await post('/debit', moneyBody(newId('nobody'), 100));
     expect(res.statusCode).toBe(404);
   });
 });
@@ -109,10 +78,10 @@ describe('debit and credit', () => {
 describe('rule 1: same transactionId + same body → original response, no new entry', () => {
   it('replays the original response, even after the balance has changed', async () => {
     const playerId = await newFundedPlayer(1000);
-    const body = debitBody(playerId, 100);
+    const body = moneyBody(playerId, 100);
 
     const first = await post('/debit', body);
-    await post('/credit', debitBody(playerId, 50)); // balance moves on to 950
+    await post(`/players/${playerId}/deposit`, { transactionId: newId('dep'), amount: 50, currency: 'EUR' }); // balance moves on to 950
     const retry = await post('/debit', body);
 
     expect(retry.statusCode).toBe(200);
@@ -123,7 +92,7 @@ describe('rule 1: same transactionId + same body → original response, no new e
 
   it('debits once when 10 copies of the same request arrive at the same time', async () => {
     const playerId = await newFundedPlayer(1000);
-    const body = debitBody(playerId, 100);
+    const body = moneyBody(playerId, 100);
 
     const results = await Promise.all(Array.from({ length: 10 }, () => post('/debit', body)));
 
@@ -137,7 +106,7 @@ describe('rule 2: same transactionId + different body → 409', () => {
   it('rejects a different amount, a different endpoint and a different player', async () => {
     const playerId = await newFundedPlayer(1000);
     const otherPlayer = await newFundedPlayer(1000);
-    const body = debitBody(playerId, 100);
+    const body = moneyBody(playerId, 100);
     await post('/debit', body);
 
     for (const [url, changed] of [
@@ -162,8 +131,8 @@ describe('rule 2: same transactionId + different body → 409', () => {
     for (let i = 0; i < 20; i++) {
       const transactionId = newId('tx');
       const results = await Promise.all([
-        post('/debit', debitBody(a, 10, transactionId)),
-        post('/debit', debitBody(b, 10, transactionId)),
+        post('/debit', moneyBody(a, 10, newId('round'), transactionId)),
+        post('/debit', moneyBody(b, 10, newId('round'), transactionId)),
       ]);
       expect(results.map((r) => r.statusCode).sort()).toEqual([200, 409]);
     }
@@ -175,7 +144,7 @@ describe('rule 2: same transactionId + different body → 409', () => {
 describe('rule 3: insufficient funds → clear error, no entry', () => {
   it('rejects a debit larger than the balance', async () => {
     const playerId = await newFundedPlayer(1000);
-    const res = await post('/debit', debitBody(playerId, 1001));
+    const res = await post('/debit', moneyBody(playerId, 1001));
 
     expect(res.statusCode).toBe(422);
     expect(res.json().error.code).toBe('INSUFFICIENT_FUNDS');
@@ -188,7 +157,7 @@ describe('concurrency', () => {
     const playerId = await newFundedPlayer(1000);
 
     const results = await Promise.all(
-      Array.from({ length: 50 }, () => post('/debit', debitBody(playerId, 100))),
+      Array.from({ length: 50 }, () => post('/debit', moneyBody(playerId, 100))),
     );
 
     const ok = results.filter((r) => r.statusCode === 200);

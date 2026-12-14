@@ -25,6 +25,14 @@ export type DebitRequest = z.infer<typeof DebitRequest>;
 export const CreditRequest = DebitRequest.extend({ amount: MinorUnits });
 export type CreditRequest = z.infer<typeof CreditRequest>;
 
+export const RollbackRequest = z.object({
+  transactionId: Id,
+  originalTransactionId: Id, // the debit to reverse
+  roundId: Id,
+  playerId: Id,
+});
+export type RollbackRequest = z.infer<typeof RollbackRequest>;
+
 export const BalanceResponse = z.object({ playerId: Id, balance: Money });
 export type BalanceResponse = z.infer<typeof BalanceResponse>;
 
@@ -38,6 +46,12 @@ export const ErrorCode = z.enum([
   'PLAYER_NOT_FOUND',
   'IDEMPOTENCY_CONFLICT',
   'INSUFFICIENT_FUNDS',
+  'ROUND_NOT_FOUND',
+  'ROUND_CLOSED',
+  'ROUND_ROLLED_BACK',
+  'ROUND_ALREADY_DEBITED',
+  'TRANSACTION_ROLLED_BACK',
+  'ROLLBACK_NOT_ALLOWED',
   'INTERNAL',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
