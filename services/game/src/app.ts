@@ -1,9 +1,22 @@
 import Fastify from 'fastify';
+import { z, ZodError } from 'zod';
+import { playRound, RoundRequest } from './rounds.ts';
+import type { WalletOptions } from './wallet-client.ts';
 
-export function buildApp(logLevel = 'info') {
+export function buildApp(logLevel: string, wallet: WalletOptions) {
   const app = Fastify({ logger: { level: logLevel } });
 
   app.get('/health', async () => ({ status: 'ok' }));
+
+  app.post('/rounds', async (req) => playRound(wallet, req.log, RoundRequest.parse(req.body)));
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof ZodError) {
+      return reply.code(400).send({ error: { code: 'VALIDATION_ERROR', message: z.prettifyError(err) } });
+    }
+    req.log.error({ err }, 'unhandled error');
+    return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Internal error' } });
+  });
 
   return app;
 }

@@ -13,5 +13,10 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"
+  },
+  "exports": {
+    "./app": "./src/app.ts",
+    "./faults": "./src/faults.ts",
+    "./config": "./src/config.ts"
   }
 }

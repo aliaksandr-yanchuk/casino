@@ -212,6 +212,16 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      '@casino/wallet':
+        specifier: workspace:*
+        version: link:../wallet
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
 
   services/wallet:
     dependencies:

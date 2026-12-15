@@ -9,5 +9,10 @@
     "@casino/shared": "workspace:*",
     "fastify": "^5.12.8",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@casino/wallet": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1"
   }
 }

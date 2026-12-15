@@ -23,11 +23,17 @@ services:
     build: { context: ., args: { SERVICE: wallet } }
     environment:
       DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet
+      # e.g. FAULT_LOST_RESPONSE_RATE=0.2 docker compose up -d wallet
+      FAULT_ERROR_RATE: ${FAULT_ERROR_RATE:-0}
+      FAULT_DELAY_MS: ${FAULT_DELAY_MS:-0}
+      FAULT_LOST_RESPONSE_RATE: ${FAULT_LOST_RESPONSE_RATE:-0}
     ports: ["3001:3001"]
     depends_on:
       postgres: { condition: service_healthy }
 
   game:
     build: { context: ., args: { SERVICE: game } }
+    environment:
+      WALLET_URL: http://wallet:3001
     ports: ["3002:3002"]
     depends_on: [wallet]

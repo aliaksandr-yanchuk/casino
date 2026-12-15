@@ -4,7 +4,14 @@ import { config } from './config.ts';
 import { migrate } from './migrate.ts';
 
 const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
-const app = buildApp(pool, config.LOG_LEVEL);
+const faults = {
+  errorRate: config.FAULT_ERROR_RATE,
+  delayMs: config.FAULT_DELAY_MS,
+  lostResponseRate: config.FAULT_LOST_RESPONSE_RATE,
+  random: Math.random,
+};
+const app = buildApp(pool, config.LOG_LEVEL, faults);
+app.log.info({ faults }, 'fault injection settings');
 
 const applied = await migrate(pool);
 app.log.info({ applied }, 'migrations done');
