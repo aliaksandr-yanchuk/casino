@@ -20,9 +20,18 @@ export function registerFaults(app: FastifyInstance, faults: Faults): void {
       req.log.warn('fault: injected 500');
       return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Injected fault' } });
     }
-    if (faults.delayMs > 0) {
-      // The request is still processed after the delay, even if the caller already gave up.
-      await sleep(Math.round(faults.random() * faults.delayMs));
+  });
+
+  // preHandler, not onRequest: the body has been read by now, so the request is still processed
+  // after the delay even if the caller gave up (like a slow DB). Delayed in onRequest, Node drops
+  // the unread body when the caller disconnects and the request silently never runs.
+  app.addHook('preHandler', async (req) => {
+    if (!FAULTY_ROUTES.has(req.routeOptions.url ?? '') || faults.delayMs === 0) return;
+    const delayMs = Math.round(faults.random() * faults.delayMs);
+    await sleep(delayMs);
+    if (req.raw.socket.destroyed) {
+      // Fastify won't log "request completed" for it: nobody is left to receive the answer.
+      req.log.warn({ delayMs }, 'fault: caller gave up during the delay, processing anyway');
     }
   });
 

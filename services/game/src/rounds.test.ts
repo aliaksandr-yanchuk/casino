@@ -18,6 +18,12 @@ const GAME_TIMEOUT_MS = 200;
 // A real wallet on a random port with the given faults, and a game server that calls it over HTTP.
 async function start(faults: Partial<Faults> = {}) {
   const wallet = buildWallet(pool, 'silent', { ...noFaults, ...faults });
+  // Every answer the wallet produced, including ones the game never received.
+  const responses: Array<{ url: string; status: number; body: string }> = [];
+  wallet.addHook('onSend', async (req, reply, payload) => {
+    responses.push({ url: req.routeOptions.url ?? '', status: reply.statusCode, body: String(payload) });
+    return payload;
+  });
   const url = await wallet.listen({ port: 0, host: '127.0.0.1' });
   const game = buildApp('silent', { url, timeoutMs: GAME_TIMEOUT_MS, retryBaseMs: 5 });
   cleanups.push(() => wallet.close(), () => game.close());
@@ -39,7 +45,7 @@ async function start(faults: Partial<Faults> = {}) {
     expect(res.statusCode).toBe(200);
     return res.json();
   };
-  return { playerId, play };
+  return { playerId, play, responses };
 }
 
 // Scripted "random" for the wallet's faults: returns `values` in order, then `then` forever.
@@ -111,16 +117,34 @@ describe('game rounds', () => {
     expect(await balanceOf(playerId)).toBe(1000);
   });
 
-  it('timeout: the slow first attempt and the retry both reach the wallet, one debit', async () => {
+  it('timeout: the slow first attempt is still processed, as a replay of the retry', async () => {
     // First debit waits 2× the game's timeout and is processed anyway; everything after is fast.
     const random = script([1], 0);
-    const { playerId, play } = await start({ delayMs: GAME_TIMEOUT_MS * 2, random });
+    const { playerId, play, responses } = await start({ delayMs: GAME_TIMEOUT_MS * 2, random });
     const round = await play(100);
 
     expect(round.status).toBe('completed');
     await new Promise((r) => setTimeout(r, GAME_TIMEOUT_MS * 2)); // let the slow attempt finish
+    const debits = responses.filter((r) => r.url === '/debit');
+    expect(debits.map((r) => r.status)).toEqual([200, 200]); // the retry, then the late first attempt
+    expect(debits[0]!.body).toBe(debits[1]!.body); // ...which got the replayed response
     expect(await entriesOfRound(round.roundId)).toEqual(['debit -100', `credit ${round.win.amount}`]);
     expect(await balanceOf(playerId)).toBe(900 + round.win.amount);
+  });
+
+  it('slow debit arrives after its rollback: rejected, no money moves (rule 5 with real timing)', async () => {
+    // Attempt 1: no 500, delayed past the timeout. Attempts 2-4: 500. Rollback: fast.
+    const random = script([0.99, 1, 0, 0, 0, 0.99, 0]);
+    const { playerId, play, responses } = await start({ errorRate: 0.5, delayMs: GAME_TIMEOUT_MS * 2, random });
+    const round = await play(100);
+
+    expect(round.status).toBe('rolled_back');
+    await new Promise((r) => setTimeout(r, GAME_TIMEOUT_MS * 2)); // let the slow attempt finish
+    expect(random.allUsed()).toBe(true);
+    const late = responses.find((r) => r.url === '/debit' && r.status === 409);
+    expect(JSON.parse(late!.body).error.code).toBe('TRANSACTION_ROLLED_BACK');
+    expect(await entriesOfRound(round.roundId)).toEqual(['rollback 0']);
+    expect(await balanceOf(playerId)).toBe(1000);
   });
 
   it('lost response on the credit: retried with the same transactionId, credited once', async () => {
