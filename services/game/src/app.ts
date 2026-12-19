@@ -1,3 +1,4 @@
+import { trace } from '@opentelemetry/api';
 import Fastify from 'fastify';
 import { z, ZodError } from 'zod';
 import { playRound, RoundRequest } from './rounds.ts';
@@ -5,6 +6,10 @@ import type { WalletOptions } from './wallet-client.ts';
 
 export function buildApp(logLevel: string, wallet: WalletOptions) {
   const app = Fastify({ logger: { level: logLevel } });
+  // Without a Fastify instrumentation the HTTP span is only called "POST"; name it after the route.
+  app.addHook('onRequest', async (req) => {
+    trace.getActiveSpan()?.updateName(`${req.method} ${req.routeOptions.url ?? req.url}`);
+  });
 
   app.get('/health', async () => ({ status: 'ok' }));
 

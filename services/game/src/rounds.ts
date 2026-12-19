@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { trace } from '@opentelemetry/api';
 import type { FastifyBaseLogger } from 'fastify';
 import { z } from 'zod';
 import { Currency, MinorUnits, type Money } from '@casino/shared';
@@ -28,6 +29,8 @@ export async function playRound(wallet: WalletOptions, log: FastifyBaseLogger, r
   const roundId = randomUUID();
   const debitTxId = randomUUID();
   const roundLog = log.child({ roundId, playerId });
+  // On the /rounds request span: search Jaeger for casino.round_id=<roundId> to find this trace.
+  trace.getActiveSpan()?.setAttributes({ 'casino.round_id': roundId, 'casino.player_id': playerId });
 
   const debit = await callWithRetries(wallet, roundLog, '/debit', {
     transactionId: debitTxId,

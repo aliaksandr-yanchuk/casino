@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { shutdownTracing } from '@casino/shared/instrumentation';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { migrate } from './migrate.ts';
@@ -21,6 +22,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, async () => {
     await app.close();
     await pool.end();
+    await shutdownTracing(); // flush buffered spans before exiting
     process.exit(0);
   });
 }

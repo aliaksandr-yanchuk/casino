@@ -9,8 +9,8 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p packages/shared && tsc --noEmit -p services/wallet && tsc --noEmit -p services/game",
-    "dev:wallet": "node --watch services/wallet/src/server.ts",
-    "dev:game": "node --watch services/game/src/server.ts"
+    "dev:wallet": "pnpm --filter @casino/wallet dev",
+    "dev:game": "pnpm --filter @casino/game dev"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

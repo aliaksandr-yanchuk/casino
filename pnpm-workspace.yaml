@@ -1,3 +1,7 @@
 packages:
   - packages/*
   - services/*
+
+# protobufjs (via the OTLP exporter) has a postinstall script that is not needed at runtime.
+allowBuilds:
+  protobufjs: false

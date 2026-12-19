@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import type { FastifyBaseLogger } from 'fastify';
 import {
   ErrorResponse,
@@ -48,11 +49,28 @@ export async function callWithRetries(
   body: DebitRequest | CreditRequest | RollbackRequest,
   maxAttempts: number,
 ): Promise<CallResult> {
-  for (let attempt = 1; ; attempt++) {
-    const result = await callWallet(opts, path, body);
-    if (result.kind !== 'unknown' || attempt >= maxAttempts) return result;
-    const delay = Math.min(opts.retryBaseMs * 2 ** (attempt - 1), opts.retryBaseMs * 20);
-    log.warn({ path, transactionId: body.transactionId, attempt, reason: result.reason, retryInMs: delay }, 'wallet call failed, retrying');
-    await sleep(delay);
-  }
+  // One span per wallet operation (e.g. "wallet.debit"); each attempt's HTTP call is a child of it.
+  const attributes = { 'casino.transaction_id': body.transactionId };
+  return tracer.startActiveSpan(`wallet${path.replace('/', '.')}`, { attributes }, async (span) => {
+    try {
+      for (let attempt = 1; ; attempt++) {
+        const result = await callWallet(opts, path, body);
+        if (result.kind !== 'unknown' || attempt >= maxAttempts) {
+          span.setAttributes({ 'casino.attempts': attempt, 'casino.outcome': result.kind });
+          if (result.kind !== 'ok') span.setStatus({ code: SpanStatusCode.ERROR, message: result.kind });
+          return result;
+        }
+        const delay = Math.min(opts.retryBaseMs * 2 ** (attempt - 1), opts.retryBaseMs * 20);
+        log.warn(
+          { path, transactionId: body.transactionId, attempt, reason: result.reason, retryInMs: delay },
+          'wallet call failed, retrying',
+        );
+        await sleep(delay);
+      }
+    } finally {
+      span.end();
+    }
+  });
 }
+
+const tracer = trace.getTracer('game');

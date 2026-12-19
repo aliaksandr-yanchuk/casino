@@ -15,4 +15,4 @@ COPY services services
 ARG SERVICE
 ENV NODE_ENV=production SERVICE=${SERVICE}
 WORKDIR /app/services/${SERVICE}
-CMD ["node", "src/server.ts"]
+CMD ["node", "--import", "@casino/shared/instrumentation", "src/server.ts"]

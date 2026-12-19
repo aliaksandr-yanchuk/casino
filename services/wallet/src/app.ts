@@ -10,10 +10,12 @@ import {
   type ErrorResponse,
 } from '@casino/shared';
 import { noFaults, registerFaults, type Faults } from './faults.ts';
+import { registerRequestContext } from './request-context.ts';
 import { credit, debit, deposit, getBalance, rollback, WalletError } from './ledger.ts';
 
 export function buildApp(pool: pg.Pool, logLevel = 'info', faults: Faults = noFaults) {
   const app = Fastify({ logger: { level: logLevel } });
+  registerRequestContext(app); // before the fault hooks, so their log lines carry the IDs
   registerFaults(app, faults);
 
   app.get('/health', async (_req, reply) => {
