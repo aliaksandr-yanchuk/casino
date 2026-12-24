@@ -15,6 +15,10 @@ import { credit, debit, deposit, getBalance, rollback, WalletError } from './led
 
 export function buildApp(pool: pg.Pool, logLevel = 'info', faults: Faults = noFaults) {
   const app = Fastify({ logger: { level: logLevel } });
+  // Without 'error' listeners, a lost database connection would crash the process. The one on each
+  // client also covers connections in use; the pool drops broken ones and opens new ones.
+  pool.on('connect', (client) => client.on('error', (err) => app.log.warn({ err }, 'database connection lost')));
+  pool.on('error', () => {}); // the same error again, for idle connections: already logged above
   registerRequestContext(app); // before the fault hooks, so their log lines carry the IDs
   registerFaults(app, faults);
 

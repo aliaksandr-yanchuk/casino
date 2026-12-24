@@ -18,7 +18,7 @@ Needs Docker, Node 26 (`nvm use`) and pnpm.
 ```sh
 pnpm install
 docker compose up -d --build      # postgres, jaeger, wallet :3001, game :3002
-pnpm chaos                        # load + faults + wallet kill + reconciliation, about 1 minute
+pnpm chaos                        # load + faults + wallet and Postgres kills + reconciliation, about 1 minute
 pnpm test                         # needs the postgres container running
 ```
 
@@ -98,7 +98,7 @@ A round has exactly one debit and ends exactly once, with a credit or a rollback
 
 ```sh
 pnpm load                         # 2,000 rounds, 20 players, no faults
-pnpm chaos                        # the same with faults on; the wallet is killed (SIGKILL) midway
+pnpm chaos                        # the same with faults on; the wallet, then Postgres, is killed (SIGKILL) midway
 pnpm reconcile [playerPrefix]     # only the ledger checks
 ```
 
@@ -117,7 +117,7 @@ Example results on a laptop:
 
 | | `pnpm load` | `pnpm chaos` |
 |---|---|---|
-| Rounds | 2,000 completed | 1,966 completed, 34 rolled back |
+| Rounds | 2,000 completed | 1,957 completed, 43 rolled back |
 | Wallet calls answered in under 300 ms (target 99.9%) | 100% | 21% |
 | p95 latency of wallet calls | 25 ms | 1,002 ms |
 | Mismatches | 0 | 0 |

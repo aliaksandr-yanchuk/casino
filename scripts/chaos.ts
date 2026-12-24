@@ -11,7 +11,10 @@ function compose(args: string[], env = {}): void {
 
 // `up` recreates the container when its environment changed, and starts it if it is down.
 const startWallet = (faults: object) => compose(['up', '-d', '--no-deps', 'wallet'], faults);
+// `start` keeps the same container, and so its data. It does nothing if Postgres is running.
+const startPostgres = () => compose(['start', 'postgres']);
 
+// The wallet's /health also checks its database.
 async function walletHealthy(): Promise<void> {
   for (let i = 0; i < 60; i++) {
     const ok = await fetch('http://localhost:3001/health').then((r) => r.ok, () => false);
@@ -30,8 +33,18 @@ async function killAndRestartWallet(): Promise<void> {
   console.log('Wallet is back');
 }
 
-// Ctrl+C must not leave the wallet dead or faulty.
+async function killAndRestartPostgres(): Promise<void> {
+  compose(['kill', 'postgres']); // SIGKILL: committed entries must survive Postgres's crash recovery
+  console.log('Postgres killed');
+  await new Promise((r) => setTimeout(r, DOWNTIME_MS));
+  startPostgres();
+  await walletHealthy(); // the wallet must reconnect by itself: nobody restarts it here
+  console.log('Postgres is back');
+}
+
+// Ctrl+C must not leave Postgres dead, or the wallet dead or faulty.
 process.once('SIGINT', () => {
+  startPostgres();
   startWallet(NO_FAULTS);
   process.exit(130);
 });
@@ -40,8 +53,12 @@ try {
   console.log('Starting the wallet with faults:', FAULTS);
   startWallet(FAULTS);
   await walletHealthy();
-  await runLoad('chaos', killAndRestartWallet);
+  await runLoad('chaos', async () => {
+    await killAndRestartWallet();
+    await killAndRestartPostgres();
+  });
 } finally {
+  startPostgres();
   startWallet(NO_FAULTS);
   await walletHealthy(); // so the next command doesn't hit a restarting wallet
   console.log('Wallet faults switched off');
