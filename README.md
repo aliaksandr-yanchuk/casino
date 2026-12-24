@@ -143,6 +143,11 @@ Known limitation: the game server keeps pending credits and rollbacks in memory.
 round can stay open, and reconciliation reports it. The production fix is an outbox table plus a
 recovery job.
 
+## Further reading
+
+- [The wallet on AWS](docs/aws.md): design, failure cases, and what must change first
+- [Comparison with the AWS sportsbook sample](docs/aws-sample-comparison.md), with a 10-minute talk outline
+
 ## Tracing and logs
 
 Each round is **one trace** in Jaeger, from the game server's `POST /rounds` through every wallet
