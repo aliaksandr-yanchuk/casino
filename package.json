@@ -8,12 +8,17 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p packages/shared && tsc --noEmit -p services/wallet && tsc --noEmit -p services/game",
+    "typecheck": "tsc --noEmit -p packages/shared && tsc --noEmit -p services/wallet && tsc --noEmit -p services/game && tsc --noEmit -p scripts",
     "dev:wallet": "pnpm --filter @casino/wallet dev",
-    "dev:game": "pnpm --filter @casino/game dev"
+    "dev:game": "pnpm --filter @casino/game dev",
+    "load": "node scripts/load.ts",
+    "chaos": "node scripts/chaos.ts",
+    "reconcile": "node scripts/reconcile.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

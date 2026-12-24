@@ -18,6 +18,7 @@ Needs Docker, Node 26 (`nvm use`) and pnpm.
 ```sh
 pnpm install
 docker compose up -d --build      # postgres, jaeger, wallet :3001, game :3002
+pnpm chaos                        # load + faults + wallet kill + reconciliation, about 1 minute
 pnpm test                         # needs the postgres container running
 ```
 
@@ -56,6 +57,91 @@ docker compose stop wallet game    # free ports 3001 / 3002
 pnpm dev:wallet                    # restarts on save; traces still go to Jaeger on localhost
 pnpm dev:game
 ```
+
+## Wallet API
+
+| Request | Body |
+|---|---|
+| `GET /players/:playerId/balance` | |
+| `POST /players/:playerId/deposit` (test setup only) | `transactionId, amount, currency` |
+| `POST /debit` | `transactionId, roundId, playerId, amount, currency` |
+| `POST /credit` (amount 0 = lost round) | `transactionId, roundId, playerId, amount, currency` |
+| `POST /rollback` | `transactionId, originalTransactionId, roundId, playerId` |
+
+Success is `200` with the balance after the operation:
+`{ transactionId, playerId, balance: { amount, currency } }` (no `transactionId` on the balance
+request). Errors are `{ error: { code, message } }`:
+
+| Status | Codes |
+|---|---|
+| 400 | `VALIDATION_ERROR`, `CURRENCY_MISMATCH` |
+| 404 | `PLAYER_NOT_FOUND`, `ROUND_NOT_FOUND` |
+| 409 | `IDEMPOTENCY_CONFLICT`, `ROUND_CLOSED`, `ROUND_ROLLED_BACK`, `ROUND_ALREADY_DEBITED`, `TRANSACTION_ROLLED_BACK`, `ROLLBACK_NOT_ALLOWED` |
+| 422 | `INSUFFICIENT_FUNDS` |
+
+A 4xx is a final answer. After a timeout, a dropped connection or a 5xx the outcome is unknown:
+retry with the **same** transactionId.
+
+## Edge-case rules
+
+1. Same transactionId and same body: the original response again, no new ledger entry.
+2. Same transactionId and a different body: `409 IDEMPOTENCY_CONFLICT`.
+3. A debit above the balance: `INSUFFICIENT_FUNDS`, no entry.
+4. A rollback reverses a debit, never a credit, and only once. It is refused after the credit.
+5. A rollback for a debit the wallet has not seen is recorded with amount 0. If that debit arrives
+   later, it is rejected.
+6. A credit needs an open round: debited, and not yet credited or rolled back.
+
+A round has exactly one debit and ends exactly once, with a credit or a rollback.
+
+## Load, chaos and reconciliation
+
+```sh
+pnpm load                         # 2,000 rounds, 20 players, no faults
+pnpm chaos                        # the same with faults on; the wallet is killed (SIGKILL) midway
+pnpm reconcile [playerPrefix]     # only the ledger checks
+```
+
+Reconciliation lists every exception and exits with code 1 if there are any:
+
+- (a) cached balance = sum of the ledger, for every player
+- (b) no transactionId debited twice
+- (c) every round is closed or rolled back
+
+`load` and `chaos` check only the players they created. They also compare each wallet balance with
+the results the game server reported, which catches a ledger that is consistent but wrong.
+`pnpm reconcile` without a prefix also lists the rounds that unit tests leave open on purpose.
+`docker compose down -v` gives a clean start, and deletes all data.
+
+Example results on a laptop:
+
+| | `pnpm load` | `pnpm chaos` |
+|---|---|---|
+| Rounds | 2,000 completed | 1,966 completed, 34 rolled back |
+| Wallet calls answered in under 300 ms (target 99.9%) | 100% | 21% |
+| p95 latency of wallet calls | 25 ms | 1,002 ms |
+| Mismatches | 0 | 0 |
+
+The chaos run misses the latency target by design: it injects delays of up to 1,200 ms, and the
+game server gives up at 1,000 ms. The point is the last row.
+
+## What this demonstrates
+
+- **Retries are safe because of idempotency.** After a timeout nobody knows whether the money
+  moved. Reusing the transactionId makes asking again harmless.
+- **The ledger is the source of truth.** Entries are never edited. The balance is a cache, written
+  in the same DB transaction and checked by reconciliation.
+- **One row lock per player prevents overdrafts.** Different players never wait for each other.
+- **Messages arrive late and out of order.** A rollback can overtake its debit, so the wallet
+  remembers it.
+- **Debits and credits fail differently.** An unconfirmed debit is rolled back. A credit is retried
+  until it is confirmed, because a win must be paid.
+- **Correct and fast are separate questions.** Under chaos the wallet is slow and often fails, and
+  every cent still adds up.
+
+Known limitation: the game server keeps pending credits and rollbacks in memory. If it crashes, a
+round can stay open, and reconciliation reports it. The production fix is an outbox table plus a
+recovery job.
 
 ## Tracing and logs
 

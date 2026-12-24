@@ -54,7 +54,13 @@ export async function callWithRetries(
   return tracer.startActiveSpan(`wallet${path.replace('/', '.')}`, { attributes }, async (span) => {
     try {
       for (let attempt = 1; ; attempt++) {
+        const startedAt = performance.now();
         const result = await callWallet(opts, path, body);
+        // scripts/load.ts computes success rate and latency from these lines.
+        log.info(
+          { path, transactionId: body.transactionId, attempt, outcome: result.kind, durationMs: Math.round(performance.now() - startedAt) },
+          'wallet call',
+        );
         if (result.kind !== 'unknown' || attempt >= maxAttempts) {
           span.setAttributes({ 'casino.attempts': attempt, 'casino.outcome': result.kind });
           if (result.kind !== 'ok') span.setStatus({ code: SpanStatusCode.ERROR, message: result.kind });
