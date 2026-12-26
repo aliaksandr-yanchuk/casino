@@ -1,5 +1,6 @@
 import { trace } from '@opentelemetry/api';
 import type { FastifyBaseLogger } from 'fastify';
+import { startLoop } from '@casino/shared';
 import { sendCredit, sendRollback, type Game, type RoundRow } from './rounds.ts';
 
 // Longer than a round can normally stay in `debiting` (4 attempts of 1 s plus backoff), so live
@@ -47,20 +48,8 @@ async function recoverRound(game: Game, log: FastifyBaseLogger, round: RoundRow)
   });
 }
 
-// Returns a function that stops the loop, after the pass that is running.
 export function startRecovery(game: Game, log: FastifyBaseLogger): () => Promise<void> {
-  let stopped = false;
-  let timer: NodeJS.Timeout;
-  const pass = async (): Promise<void> => {
-    await recoverRounds(game, log).catch((err) => log.warn({ err }, 'recovery pass failed'));
-    if (!stopped) timer = setTimeout(() => (running = pass()), INTERVAL_MS);
-  };
-  let running = pass();
-  return async () => {
-    stopped = true;
-    clearTimeout(timer);
-    await running;
-  };
+  return startLoop('recovery', INTERVAL_MS, log, () => recoverRounds(game, log));
 }
 
 const tracer = trace.getTracer('game');

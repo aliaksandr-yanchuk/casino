@@ -13,13 +13,12 @@ flowchart LR
   provider[Game provider] -->|HTTPS, signed requests| waf[WAF + public load balancer]
 
   subgraph vpc[VPC, two or more availability zones]
-    waf --> wallet[Wallet API<br/>ECS Fargate, 2+ tasks]
+    waf --> wallet[Wallet API + outbox publisher<br/>ECS Fargate, 2+ tasks]
     wallet -->|one transaction:<br/>ledger + balance + outbox| db[(Postgres<br/>RDS Multi-AZ)]
-    publisher[Outbox publisher<br/>ECS task] -->|reads unpublished rows| db
     reconcile[Reconciliation<br/>scheduled ECS task] -->|checks| db
   end
 
-  publisher --> bus[EventBridge]
+  wallet -->|unsent events| bus[EventBridge]
   bus --> q1[SQS + DLQ] --> bonus[Bonus]
   bus --> q2[SQS + DLQ] --> report[Reporting]
   bus --> q3[SQS + DLQ] --> fraud[Fraud checks]
@@ -27,7 +26,8 @@ flowchart LR
 
 In the sandbox we wrote the game server ourselves. In a real platform it usually belongs to an
 external provider that calls the wallet over the internet, so the diagram shows it outside.
-The outbox, publisher and consumers don't exist in the sandbox yet.
+The sandbox has the outbox, the publisher and one consumer (reporting), connected by a local
+SQS-compatible queue. EventBridge is added when a second consumer needs the same events.
 
 ## Decisions
 
@@ -43,7 +43,11 @@ The outbox, publisher and consumers don't exist in the sandbox yet.
 
 Committing to Postgres and then calling EventBridge leaves a gap: a crash between the two loses the
 event. Instead, the wallet inserts an `outbox` row in the same transaction as the ledger entry, and
-a separate publisher sends it and marks it as sent.
+a publisher sends it and marks it as sent.
+
+The publisher is a loop inside the wallet: one service less to run, and several wallets can publish at
+once. Split it out if publishing starts to compete with bets for database connections, or if it must
+scale or be deployed on its own.
 
 - A crash after sending but before marking sends the event **twice**. Every consumer must therefore
   ignore an event ID it has already handled: the same idempotency rule as in the wallet.
@@ -58,7 +62,7 @@ a separate publisher sends it and marks it as sent.
 | A wallet task dies | Its open requests fail, and the caller retries on another task | Same transactionId: booked once or replayed |
 | Database failover (plan for one to two minutes) | New bets fail, and credits and rollbacks keep retrying | A Multi-AZ standby is synchronous, so committed entries survive |
 | The response is lost after commit | The caller sees a timeout and retries | The wallet returns the stored result |
-| EventBridge or a consumer is down | Bonuses and reports are late, bets are not affected | Unsent rows wait in the outbox, and failed messages go to a DLQ |
+| EventBridge or a consumer is down | Bonuses and reports are late, bets are not affected | Unsent rows wait in the outbox, and messages wait in the queue |
 | The game server dies during a round | The player gets no answer. The round is finished seconds later, and asking again returns its result | Each step is saved first, and recovery repeats it with the same transactionId |
 
 ## What must change before the code could run there
@@ -81,7 +85,7 @@ Found by reading our own code with AWS in mind.
 
 - **Connections.** Each wallet task opens up to 10 (the `pg` default). Four tasks use 40, and a deploy
   that runs old and new tasks side by side uses 80. That must stay below the Postgres limit, with room
-  for the publisher and for people.
+  for other services and for people. Each wallet's publisher uses one of its 10 connections.
 - **Shutdown time.** ECS sends SIGTERM, waits 30 seconds by default, then kills the task. Our
   services finish open requests on SIGTERM. A credit still retrying after 30 seconds is cut off, and
   recovery in another game server task finishes it.
@@ -103,7 +107,7 @@ collector, without changing the services' own code.
 ## Suggested order
 
 1. ~~Fix items 1 and 2.~~ Done.
-2. Add the outbox, publisher and one example consumer locally.
+2. ~~Add the outbox, publisher and one example consumer locally.~~ Done.
 3. Write the infrastructure as code (Terraform or CDK, whichever the team uses).
 4. Deploy to a test account and repeat the chaos run with a real RDS failover.
 

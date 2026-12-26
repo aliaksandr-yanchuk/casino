@@ -5,6 +5,7 @@ import { runReconcile } from './reconcile.ts';
 
 const WALLET = 'http://localhost:3001';
 const GAME = 'http://localhost:3002';
+const DEAD_LETTERS = 'http://localhost:9324/000000000000/wallet-events-dead';
 const PLAYERS = 20;
 const ROUNDS = 2000;
 const CONCURRENCY = 60; // more than PLAYERS, so one player often has parallel rounds
@@ -61,7 +62,6 @@ export async function runLoad(name: string, onHalfway?: () => Promise<void>): Pr
     'SELECT round_id, player_id, status, win FROM game.rounds WHERE starts_with(player_id, $1)',
     [prefix],
   );
-  await pool.end();
   // Requests the game gave up on may still be running in the wallet; let them land first.
   await new Promise((r) => setTimeout(r, 3000));
   const statuses: Record<string, number> = {};
@@ -92,7 +92,10 @@ export async function runLoad(name: string, onHalfway?: () => Promise<void>): Pr
   // One tap, one round: a retry must neither play a second round nor lose the first.
   const onePerTap = rounds.length === ROUNDS && answers.size === ROUNDS;
   console.log(`One round per tap: ${onePerTap ? 'yes' : `NO, ${ROUNDS} taps, ${rounds.length} rounds, ${answers.size} answered`}`);
-  if (wrong > 0 || broken.length > 0 || !onePerTap) process.exitCode = 1;
+
+  const reportingOk = await checkReporting(pool, prefix, startedAt);
+  await pool.end();
+  if (wrong > 0 || broken.length > 0 || !onePerTap || !reportingOk) process.exitCode = 1;
 }
 
 // Behaves like a player's app: one requestId per tap, sent again until there is a result.
@@ -124,17 +127,61 @@ interface SavedRound {
 
 const summary = (status: string, win?: number | string) => (win === undefined ? status : `${status}, win ${win}`);
 
-// Reads the game server's "wallet call" log lines: one per HTTP attempt, retries included.
-function reportWalletCalls(prefix: string, startedAt: number): void {
+// Reporting works from events, so it runs behind. Wait until it has counted every ledger entry, then
+// its totals must be exactly the ledger's.
+async function checkReporting(pool: pg.Pool, prefix: string, startedAt: number): Promise<boolean> {
+  const waitingSince = Date.now();
+  let missing: number;
+  for (;;) {
+    const { rows } = await pool.query<{ missing: string }>(
+      `SELECT COUNT(*) AS missing FROM ledger_entries e LEFT JOIN reporting.handled_events h USING (transaction_id)
+        WHERE starts_with(e.player_id, $1) AND h.transaction_id IS NULL`,
+      [prefix],
+    );
+    missing = Number(rows[0]!.missing);
+    if (missing === 0 || Date.now() - waitingSince > 60_000) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const { rows: wrong } = await pool.query(
+    `SELECT player_id, l.bets AS ledger_bets, t.bets, l.refunds AS ledger_refunds, t.refunds, l.wins AS ledger_wins, t.wins
+       FROM (SELECT player_id,
+                    -SUM(amount) FILTER (WHERE type = 'debit') AS bets,
+                    COALESCE(SUM(amount) FILTER (WHERE type = 'rollback'), 0) AS refunds,
+                    SUM(amount) FILTER (WHERE type = 'credit') AS wins
+               FROM ledger_entries WHERE starts_with(player_id, $1) GROUP BY player_id) l
+       LEFT JOIN reporting.player_totals t USING (player_id)
+      WHERE (l.bets, l.refunds, l.wins) IS DISTINCT FROM (t.bets, t.refunds, t.wins)`,
+    [prefix],
+  );
+  const queueState = await fetch(`${DEAD_LETTERS}?Action=GetQueueAttributes&AttributeName.1=ApproximateNumberOfMessages`);
+  const dead = Number(/<Value>(\d+)<\/Value>/.exec(await queueState.text())?.[1]);
+  const duplicates = logLines('reporting', 'duplicate event ignored', prefix, startedAt).length;
+
+  console.log(`\nReporting: caught up after another ${((Date.now() - waitingSince) / 1000).toFixed(1)} s`);
+  console.log(`  events not counted:   ${missing}`);
+  console.log(`  duplicates ignored:   ${duplicates}`);
+  console.log(`  dead-letter queue:    ${dead}`);
+  for (const row of wrong) console.log('  wrong totals:', row);
+  console.log(`Reporting vs ledger: ${wrong.length} mismatches`);
+  return missing === 0 && wrong.length === 0 && dead === 0;
+}
+
+// A service's JSON log lines with this message, about this run's players.
+function logLines(service: string, msg: string, prefix: string, startedAt: number): any[] {
   const since = new Date(startedAt - 60_000).toISOString();
-  const logs = execFileSync('docker', ['compose', 'logs', '--no-log-prefix', '--since', since, 'game'], {
+  const logs = execFileSync('docker', ['compose', 'logs', '--no-log-prefix', '--since', since, service], {
     encoding: 'utf8',
     maxBuffer: 1024 ** 3,
   });
-  const calls = logs
+  return logs
     .split('\n')
-    .filter((line) => line.includes('"msg":"wallet call"') && line.includes(`"playerId":"${prefix}`))
-    .map((line) => JSON.parse(line) as { durationMs: number; outcome: string });
+    .filter((line) => line.includes(`"msg":"${msg}"`) && line.includes(`"playerId":"${prefix}`))
+    .map((line) => JSON.parse(line));
+}
+
+// Reads the game server's "wallet call" log lines: one per HTTP attempt, retries included.
+function reportWalletCalls(prefix: string, startedAt: number): void {
+  const calls: Array<{ durationMs: number; outcome: string }> = logLines('game', 'wallet call', prefix, startedAt);
   if (calls.length === 0) throw new Error('No "wallet call" lines in the game logs. Rebuild: docker compose up -d --build');
 
   const answered = calls.filter((c) => c.outcome !== 'unknown');

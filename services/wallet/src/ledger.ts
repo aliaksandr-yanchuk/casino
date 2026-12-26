@@ -119,9 +119,13 @@ async function applyLocked(client: pg.PoolClient, m: Movement): Promise<Operatio
   }
 
   await client.query(
-    `INSERT INTO ledger_entries
-       (player_id, transaction_id, round_id, type, amount, currency, balance_after, original_transaction_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    // The outbox row makes publisher.ts tell other services about this entry.
+    `WITH entry AS (
+       INSERT INTO ledger_entries
+         (player_id, transaction_id, round_id, type, amount, currency, balance_after, original_transaction_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id
+     )
+     INSERT INTO outbox (entry_id) SELECT id FROM entry`,
     [
       m.playerId,
       m.transactionId,
@@ -259,7 +263,7 @@ async function findEntry(db: pg.Pool | pg.PoolClient, transactionId: string) {
   return rows[0];
 }
 
-async function inTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+export async function inTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   let clean = false;
   try {

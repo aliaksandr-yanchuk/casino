@@ -1,0 +1,19 @@
+{
+  "name": "@casino/reporting",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --import @casino/shared/instrumentation src/server.ts",
+    "dev": "AWS_REGION=local AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local OTEL_SERVICE_NAME=reporting node --watch --import @casino/shared/instrumentation src/server.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1197.0",
+    "@casino/shared": "workspace:*",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

@@ -1,13 +1,15 @@
 # Wallet sandbox
 
 A small, fully fake online-casino backend for practising a **seamless wallet**: the service that
-game servers call to debit bets and credit wins. Two TypeScript services, Postgres, and tracing:
+game servers call to debit bets and credit wins. Three TypeScript services, Postgres, a
+local SQS queue, and tracing:
 
 - `services/wallet`: the wallet. An append-only ledger in Postgres, row locking, idempotent
   debit / credit / rollback, and switchable fault injection.
 - `services/game`: a fake game server. It plays rounds and calls the wallet, retrying with the
   same transactionId and rolling back debits it could not confirm. Rounds are saved in Postgres, so
   a crash does not lose them.
+- `services/reporting`: counts bets, refunds and wins per player from the wallet's events.
 - `packages/shared`: Money helpers, zod schemas for the wallet API, database helpers, and the
   OpenTelemetry setup.
 
@@ -19,9 +21,9 @@ Needs Docker, Node 26 (`nvm use`) and pnpm.
 
 ```sh
 pnpm install
-docker compose up -d --build      # postgres, jaeger, wallet :3001, game :3002
+docker compose up -d --build      # everything: wallet :3001, game :3002, reporting, …
 pnpm chaos                        # load + faults + killing every service + reconciliation, about 90 s
-pnpm test                         # needs the postgres container running; recreates its own database
+pnpm test                         # needs the postgres and queue containers; recreates its own database
 ```
 
 Play a round:
@@ -57,9 +59,10 @@ docker compose up -d wallet                    # back to no faults
 ### Local development
 
 ```sh
-docker compose stop wallet game    # free ports 3001 / 3002
+docker compose stop wallet game reporting    # free ports 3001 / 3002
 pnpm dev:wallet                    # restarts on save; traces still go to Jaeger on localhost
 pnpm dev:game
+pnpm dev:reporting
 ```
 
 ## Wallet API
@@ -149,10 +152,38 @@ Both services have two checks:
 | `GET /health` | the process is alive | deciding whether to restart it |
 | `GET /ready` | its database answers too, otherwise `503` | scripts and alarms |
 
+## Events and reporting
+
+```
+wallet: ledger entry + balance + outbox row   (one transaction)
+  └ publisher ──> SQS queue ──> reporting ──> reporting.player_totals
+                     └ after 5 failed attempts ──> dead-letter queue
+```
+
+- **An event exists if and only if the money moved**, because the outbox row is written in the ledger's
+  transaction. The publisher, a loop inside the wallet, sends it afterwards. Bets don't wait for the
+  queue, and continue when it is down.
+- **Events can arrive twice and in any order.** If the wallet can't tell whether the queue got an event,
+  it sends it again. Reporting saves the transactionId together with the new totals, so a duplicate
+  changes nothing, and it only adds up, so the order doesn't matter.
+- **A failed message is never deleted.** It comes back after 10 seconds, and after 5 attempts it moves to
+  the dead-letter queue. Reporting takes no messages while its own database is down, so an outage
+  doesn't fill that queue with good messages.
+
+The casino's result per player, in minor units:
+
+```sh
+docker compose exec postgres psql -U wallet -c \
+  "SELECT *, bets - refunds - wins AS result FROM reporting.player_totals ORDER BY bets DESC LIMIT 10"
+```
+
+The local queue is ElasticMQ. It keeps messages in memory, so restarting its container loses the ones not
+read yet. Money entries from before the outbox was added have no events.
+
 ## Load, chaos and reconciliation
 
 `pnpm chaos` kills the wallet, kills Postgres, freezes Postgres for 5 seconds (`docker compose pause`),
-and kills the game server, while the wallet also injects faults.
+and finally kills the game server and reporting while the queue is frozen. The wallet also injects faults.
 
 ```sh
 pnpm load                         # 2,000 rounds, 20 players, no faults
@@ -169,18 +200,19 @@ Reconciliation lists every exception and exits with code 1 if there are any:
 `load` and `chaos` check only the players they created. Like a real app, they ask again until every tap
 has a result. They then check that each tap gave exactly one round, and compare the wallet balances with
 the saved rounds, and those with the answers players got. This catches a ledger that is consistent but
-wrong.
+wrong. Finally they wait for reporting to catch up, and compare its totals with the ledger.
 `docker compose down -v` gives a clean start, and deletes all data.
 
 Example results on a laptop:
 
 | | `pnpm load` | `pnpm chaos` |
 |---|---|---|
-| Rounds | 2,000 completed | 1,955 completed, 45 rolled back |
+| Rounds | 2,000 completed | 1,951 completed, 49 rolled back |
 | Wallet calls answered in under 300 ms (target 99.9%) | 100% | 20% |
-| p95 latency of wallet calls | 43 ms | 1,002 ms |
+| p95 latency of wallet calls | 55 ms | 1,002 ms |
 | Taps that had to ask again | 0 | 60 |
 | Rounds per tap | exactly 1 | exactly 1 |
+| Duplicate events, all ignored | 0 | 20 |
 | Mismatches | 0 | 0 |
 
 The chaos run misses the latency target by design: it injects delays of up to 1,200 ms, and the
@@ -202,8 +234,8 @@ game server gives up at 1,000 ms. The point is the last row.
 
 - **A crash must not lose a round.** Each step is saved before it is sent, so another process can
   finish the round with the same transactionIds.
-- **The same rule at every step.** App to game server and game server to wallet: the caller chooses an
-  ID, and a repeated ID returns the first result.
+- **The same rule at every step.** App to game server, game server to wallet, and wallet to reporting:
+  every message has an ID, and a repeated ID changes nothing.
 
 Known limitation: there is no authentication, so anyone can bet for any player.
 

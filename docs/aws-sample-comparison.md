@@ -17,7 +17,7 @@ below are lessons, not criticism.
 |---|---|---|
 | Purpose | Sports betting, whole platform | Casino wallet and a fake game server |
 | Runs on | AppSync, Lambda, DynamoDB | Containers, Postgres |
-| Between services | GraphQL, EventBridge, SQS, Step Functions | HTTP with retries |
+| Between services | GraphQL, EventBridge, SQS, Step Functions | HTTP with retries for money, SQS events for reporting |
 | Scaling with spiky traffic | **Strong:** serverless, scales on demand | Not addressed |
 | Login and permissions | **Strong:** Cognito for players, IAM for services | None |
 | Encryption and backups | **Strong:** encrypted tables, point-in-time recovery | None |
@@ -65,7 +65,8 @@ If it stops between paying and marking, running it again pays twice.
 The betting receiver [catches every error and returns normally](https://github.com/aws-solutions-library-samples/guidance-for-building-an-event-driven-sportsbook-on-aws/blob/4f95087/infrastructure/lambda/betting/receiver/app.py#L72-L74).
 SQS then treats the message as handled: no retry, and nothing in the dead-letter queue.
 
-*For us:* when we add consumers, a failure must be reported as a failure, and tested.
+*Ours:* the reporting service never deletes a message it could not handle, and a test checks that an
+unreadable one reaches the dead-letter queue.
 
 ## DynamoDB is not the problem
 
@@ -78,7 +79,7 @@ check there.
 
 | Idea | How we would use it |
 |---|---|
-| Event bus, with a queue and DLQ for each consumer | For bonuses, reporting and fraud, fed by an outbox |
+| Event bus, with a queue and DLQ for each consumer | Done for reporting, with a queue and an outbox. EventBridge follows with the second consumer |
 | Separate permissions for players and services | In the sample, only services may call the deduct operation. Ours needs the same split |
 | Encryption and point-in-time recovery | Switched on from day one |
 | Infrastructure as code | Every environment is built the same way |
@@ -90,7 +91,7 @@ a handful of fixed operations, so plain HTTP is enough.
 ## What our sandbox does not prove
 
 - It has never run on AWS or under production traffic. The numbers come from one laptop.
-- The chaos run kills each service, and freezes Postgres, one at a time. Postgres restarts in place, which is simpler than a
+- The chaos run kills every service, and freezes Postgres and the queue. The queue is a local stand-in for SQS. Postgres restarts in place, which is simpler than a
   real failover to a standby.
 - It has no authentication, real payments, or regulatory features such as player limits.
 
@@ -101,7 +102,7 @@ The full list of changes needed is in [the AWS design](aws.md#what-must-change-b
 1. **The problem (1 min).** A bet times out. Did the money move? Nobody knows.
 2. **The rules (2 min).** Same ID on every retry, a ledger that is never edited, one lock per player.
 3. **Demo (3 min).** Run `pnpm chaos`: the wallet, Postgres and the game server are killed in
-   turn, Postgres is also frozen, and reconciliation shows 0 mismatches. It takes about 90 seconds, so talk while it runs.
+   turn, Postgres and the queue are also frozen, and reconciliation shows 0 mismatches. It takes about 90 seconds, so talk while it runs.
 4. **The comparison (2 min).** Lesson 1, with the 100 and 80 example. Then what the sample does better.
 5. **Discussion (2 min).** Questions for the team:
    - What happens in our wallet if a provider sends the same debit twice?

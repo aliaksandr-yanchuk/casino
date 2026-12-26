@@ -16,6 +16,7 @@ export async function setup() {
   try {
     await migrate(pool, new URL('../services/wallet/migrations/', import.meta.url), 'schema_migrations');
     await migrate(pool, new URL('../services/game/migrations/', import.meta.url), 'game_migrations');
+    await migrate(pool, new URL('../services/reporting/migrations/', import.meta.url), 'reporting_migrations');
   } finally {
     await pool.end();
   }

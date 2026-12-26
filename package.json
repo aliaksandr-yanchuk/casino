@@ -8,9 +8,10 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p packages/shared && tsc --noEmit -p services/wallet && tsc --noEmit -p services/game && tsc --noEmit -p scripts",
+    "typecheck": "tsc --noEmit -p packages/shared && tsc --noEmit -p services/wallet && tsc --noEmit -p services/game && tsc --noEmit -p services/reporting && tsc --noEmit -p scripts",
     "dev:wallet": "pnpm --filter @casino/wallet dev",
     "dev:game": "pnpm --filter @casino/game dev",
+    "dev:reporting": "pnpm --filter @casino/reporting dev",
     "load": "node scripts/load.ts",
     "chaos": "node scripts/chaos.ts",
     "reconcile": "node scripts/reconcile.ts"

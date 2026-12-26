@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "start": "node --import @casino/shared/instrumentation src/server.ts",
-    "dev": "OTEL_SERVICE_NAME=wallet node --watch --import @casino/shared/instrumentation src/server.ts"
+    "dev": "AWS_REGION=local AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local OTEL_SERVICE_NAME=wallet node --watch --import @casino/shared/instrumentation src/server.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1197.0",
     "@casino/shared": "workspace:*",
     "@opentelemetry/api": "^1.10.0",
     "fastify": "^5.12.8",

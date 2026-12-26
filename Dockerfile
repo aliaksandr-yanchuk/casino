@@ -7,6 +7,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/
 COPY services/wallet/package.json services/wallet/
 COPY services/game/package.json services/game/
+COPY services/reporting/package.json services/reporting/
 RUN pnpm install --frozen-lockfile --prod
 
 COPY packages packages

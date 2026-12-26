@@ -30,7 +30,7 @@ async function ready(url: string): Promise<void> {
 }
 
 // SIGKILL: no clean shutdown. Open transactions are cut off and memory is lost.
-async function killAndRestart(service: string, waitUntilReady: () => Promise<void>): Promise<void> {
+async function killAndRestart(service: string, waitUntilReady = async () => {}): Promise<void> {
   compose(['kill', service]);
   console.log(`Killed: ${service}`);
   await new Promise((r) => setTimeout(r, DOWNTIME_MS));
@@ -39,24 +39,25 @@ async function killAndRestart(service: string, waitUntilReady: () => Promise<voi
   console.log(`Back:   ${service}`);
 }
 
-// Postgres stops answering, but its connections stay open: nothing tells the services it is gone.
-async function freezePostgres(): Promise<void> {
-  compose(['pause', 'postgres']);
-  console.log('Frozen: postgres');
+// It stops answering, but its connections stay open: nothing tells the others it is gone.
+async function freeze(service: string): Promise<void> {
+  compose(['pause', service]);
+  console.log(`Frozen: ${service}`);
   await new Promise((r) => setTimeout(r, FREEZE_MS));
-  compose(['unpause', 'postgres']);
+  compose(['unpause', service]);
   await Promise.all([walletReady(), gameReady()]);
-  console.log('Back:   postgres');
+  console.log(`Back:   ${service}`);
 }
 
 function restoreAll(): void {
-  try {
-    compose(['unpause', 'postgres']);
-  } catch {
-    // it was not frozen
+  for (const service of ['postgres', 'queue']) {
+    try {
+      compose(['unpause', service]);
+    } catch {
+      // it was not frozen
+    }
   }
-  start('postgres');
-  start('game');
+  for (const service of ['postgres', 'queue', 'game', 'reporting']) start(service);
   startWallet(NO_FAULTS);
 }
 
@@ -73,8 +74,11 @@ try {
   await runLoad('chaos', async () => {
     await killAndRestart('wallet', walletReady);
     await killAndRestart('postgres', walletReady); // both services must reconnect by themselves
-    await freezePostgres();
-    await killAndRestart('game', gameReady); // the rounds it was playing are finished by recovery
+    await freeze('postgres');
+    // The rounds the game was playing are finished by recovery. Load waits for reporting to catch up.
+    // The queue is frozen, not killed: ElasticMQ would lose its messages, which real SQS doesn't. The
+    // wallet can't tell whether its events arrived, sends them again, and so creates duplicates.
+    await Promise.all([killAndRestart('game', gameReady), killAndRestart('reporting'), freeze('queue')]);
   });
 } finally {
   restoreAll();
