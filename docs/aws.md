@@ -67,8 +67,8 @@ Found by reading our own code with AWS in mind.
 
 | # | Today | Needed |
 |---|---|---|
-| 1 | A lost database connection used to crash the wallet. **Fixed**, and `pnpm chaos` now kills Postgres too. Still open: no timeouts, so a connection that hangs instead of closing would block requests | Connection and query timeouts. After a query timeout, close that connection: its transaction may still be open |
-| 2 | `/health` fails when the database is down. Used as the load balancer check, it would make ECS replace every task during a failover | Separate "process is alive" from "database is reachable" |
+| 1 | A lost database connection used to crash the wallet, and a silent one blocked requests forever. **Fixed:** time limits, and a connection is closed after a timeout. `pnpm chaos` kills and freezes Postgres | Nothing more here. Check the limits against a real failover |
+| 2 | `/health` used to fail when the database was down, which would make ECS replace every task during a failover. **Fixed:** `/health` means alive, `/ready` also checks the database | Use `/health` for the load balancer, and `/ready` for alarms |
 | 3 | No authentication: anyone who can reach the wallet can move money | Signed requests per provider, WAF, rate limits. Secrets in Secrets Manager |
 | 4 | `POST /deposit` is open, for test setup | Remove it. Deposits come from a payments service |
 | 5 | Fault injection is switched on by environment variables | Refuse to start if they are set in production |
@@ -102,7 +102,7 @@ collector, without changing the services' own code.
 
 ## Suggested order
 
-1. Fix the rest of item 1, and item 2.
+1. ~~Fix items 1 and 2.~~ Done.
 2. Add the outbox, publisher and one example consumer locally.
 3. Write the infrastructure as code (Terraform or CDK, whichever the team uses).
 4. Deploy to a test account and repeat the chaos run with a real RDS failover.

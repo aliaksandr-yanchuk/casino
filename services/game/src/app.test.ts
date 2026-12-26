@@ -1,13 +1,12 @@
 import pg from 'pg';
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { buildApp } from './app.ts';
 
-describe('game /health', () => {
-  it('reports ok', async () => {
-    const app = buildApp(new pg.Pool(), 'silent', { url: 'http://127.0.0.1:1', timeoutMs: 100, retryBaseMs: 1 });
-    const res = await app.inject({ method: 'GET', url: '/health' });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ status: 'ok' });
-    await app.close();
-  });
+it('is alive but not ready when Postgres is not reachable', async () => {
+  const pool = new pg.Pool({ connectionString: 'postgres://x:x@localhost:1/x' });
+  const app = buildApp(pool, 'silent', { url: 'http://127.0.0.1:1', timeoutMs: 100, retryBaseMs: 1 });
+  expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'GET', url: '/ready' })).statusCode).toBe(503);
+  await app.close();
+  await pool.end();
 });

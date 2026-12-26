@@ -20,7 +20,7 @@ Needs Docker, Node 26 (`nvm use`) and pnpm.
 ```sh
 pnpm install
 docker compose up -d --build      # postgres, jaeger, wallet :3001, game :3002
-pnpm chaos                        # load + faults + killing every service + reconciliation, about 80 s
+pnpm chaos                        # load + faults + killing every service + reconciliation, about 90 s
 pnpm test                         # needs the postgres container running; recreates its own database
 ```
 
@@ -133,11 +133,30 @@ round is paid only if it is still `debiting` when the debit is confirmed.
 The player gets no answer from the crashed server, but asking again with the same `requestId` returns
 the result as soon as the round is recovered.
 
+## If the database dies or goes silent
+
+A dead database closes its connections, so requests fail at once. A silent one keeps them open and
+never answers. Every request therefore has a time limit (`dbLimits` in `packages/shared/src/db.ts`):
+2 seconds to get a connection and 2 seconds per query, or 3 if Postgres doesn't even report the timeout.
+
+A timeout is an unknown outcome, like any 5xx: the caller retries with the same ID. The wallet closes
+that connection instead of reusing it, because its transaction may still be open.
+
+Both services have two checks:
+
+| | Says | Use |
+|---|---|---|
+| `GET /health` | the process is alive | deciding whether to restart it |
+| `GET /ready` | its database answers too, otherwise `503` | scripts and alarms |
+
 ## Load, chaos and reconciliation
+
+`pnpm chaos` kills the wallet, kills Postgres, freezes Postgres for 5 seconds (`docker compose pause`),
+and kills the game server, while the wallet also injects faults.
 
 ```sh
 pnpm load                         # 2,000 rounds, 20 players, no faults
-pnpm chaos                        # the same with faults on; wallet, Postgres and game are killed (SIGKILL) in turn
+pnpm chaos                        # the same with faults on; services are killed and Postgres is frozen, in turn
 pnpm reconcile [playerPrefix]     # only the ledger checks
 ```
 
@@ -157,9 +176,9 @@ Example results on a laptop:
 
 | | `pnpm load` | `pnpm chaos` |
 |---|---|---|
-| Rounds | 2,000 completed | 1,960 completed, 40 rolled back |
-| Wallet calls answered in under 300 ms (target 99.9%) | 100% | 21% |
-| p95 latency of wallet calls | 32 ms | 1,001 ms |
+| Rounds | 2,000 completed | 1,955 completed, 45 rolled back |
+| Wallet calls answered in under 300 ms (target 99.9%) | 100% | 20% |
+| p95 latency of wallet calls | 43 ms | 1,002 ms |
 | Taps that had to ask again | 0 | 60 |
 | Rounds per tap | exactly 1 | exactly 1 |
 | Mismatches | 0 | 0 |

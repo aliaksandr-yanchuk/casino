@@ -14,7 +14,19 @@ export function buildApp(pool: pg.Pool, logLevel: string, wallet: WalletOptions)
     trace.getActiveSpan()?.updateName(`${req.method} ${req.routeOptions.url ?? req.url}`);
   });
 
+  // Alive. Doesn't check the database: restarting the game server would not repair it.
   app.get('/health', async () => ({ status: 'ok' }));
+
+  // Able to play rounds. For scripts and alarms, not for deciding whether to restart.
+  app.get('/ready', async (_req, reply) => {
+    try {
+      await pool.query('SELECT 1');
+      return { status: 'ok', db: 'ok' };
+    } catch (err) {
+      app.log.error({ err }, 'not ready: database unreachable');
+      return reply.code(503).send({ status: 'error', db: 'unreachable' });
+    }
+  });
 
   app.post('/rounds', async (req, reply) => {
     const result = await playRound({ pool, wallet }, req.log, RoundRequest.parse(req.body));

@@ -20,12 +20,16 @@ export function buildApp(pool: pg.Pool, logLevel = 'info', faults: Faults = noFa
   registerRequestContext(app); // before the fault hooks, so their log lines carry the IDs
   registerFaults(app, faults);
 
-  app.get('/health', async (_req, reply) => {
+  // Alive. Doesn't check the database: restarting the wallet would not repair it.
+  app.get('/health', async () => ({ status: 'ok' }));
+
+  // Able to serve requests. For scripts and alarms, not for deciding whether to restart.
+  app.get('/ready', async (_req, reply) => {
     try {
       await pool.query('SELECT 1');
       return { status: 'ok', db: 'ok' };
     } catch (err) {
-      app.log.error({ err }, 'health check: database unreachable');
+      app.log.error({ err }, 'not ready: database unreachable');
       return reply.code(503).send({ status: 'error', db: 'unreachable' });
     }
   });

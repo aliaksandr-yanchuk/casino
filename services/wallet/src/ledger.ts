@@ -261,16 +261,21 @@ async function findEntry(db: pg.Pool | pg.PoolClient, transactionId: string) {
 
 async function inTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let clean = false;
   try {
     await client.query('BEGIN');
     const result = await fn(client);
     await client.query('COMMIT');
+    clean = true;
     return result;
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {}); // keep the original error if the connection died
+    // A rule said no: the connection is fine, so end the transaction and keep it.
+    if (err instanceof WalletError) clean = await client.query('ROLLBACK').then(() => true, () => false);
     throw err;
   } finally {
-    client.release();
+    // After anything else, e.g. a timeout, the transaction may still be open. Close the connection:
+    // Postgres then rolls back, and no other request can end up inside this transaction.
+    client.release(!clean);
   }
 }
 

@@ -4,6 +4,7 @@ import { runLoad } from './load.ts';
 const FAULTS = { FAULT_ERROR_RATE: '0.05', FAULT_LOST_RESPONSE_RATE: '0.05', FAULT_DELAY_MS: '1200' };
 const NO_FAULTS = { FAULT_ERROR_RATE: '0', FAULT_LOST_RESPONSE_RATE: '0', FAULT_DELAY_MS: '0' };
 const DOWNTIME_MS = 3000;
+const FREEZE_MS = 5000; // longer than the services' database time limits
 
 function compose(args: string[], env = {}): void {
   execFileSync('docker', ['compose', ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -11,32 +12,49 @@ function compose(args: string[], env = {}): void {
 
 // `up` recreates the container when its environment changed, and starts it if it is down.
 const startWallet = (faults: object) => compose(['up', '-d', '--no-deps', 'wallet'], faults);
-// `start` keeps the same container, and so its data and logs. It does nothing if it is running.
-const start = (service: string) => compose(['start', service]);
+// Keeps the same container, and so its data and logs. Does nothing if it is running. --no-deps: right
+// after a freeze Docker still calls Postgres unhealthy, and would refuse to start what depends on it.
+const start = (service: string) => compose(['up', '-d', '--no-deps', '--no-recreate', service]);
 
-const walletHealthy = () => healthy('http://localhost:3001/health'); // also checks its database
-const gameHealthy = () => healthy('http://localhost:3002/health');
+// /ready also checks the service's database.
+const walletReady = () => ready('http://localhost:3001/ready');
+const gameReady = () => ready('http://localhost:3002/ready');
 
-async function healthy(url: string): Promise<void> {
+async function ready(url: string): Promise<void> {
   for (let i = 0; i < 60; i++) {
     const ok = await fetch(url).then((r) => r.ok, () => false);
     if (ok) return;
     await new Promise((r) => setTimeout(r, 500));
   }
-  throw new Error(`${url} did not become healthy within 30 s`);
+  throw new Error(`${url} did not become ready within 30 s`);
 }
 
 // SIGKILL: no clean shutdown. Open transactions are cut off and memory is lost.
-async function killAndRestart(service: string, waitUntilHealthy: () => Promise<void>): Promise<void> {
+async function killAndRestart(service: string, waitUntilReady: () => Promise<void>): Promise<void> {
   compose(['kill', service]);
   console.log(`Killed: ${service}`);
   await new Promise((r) => setTimeout(r, DOWNTIME_MS));
   start(service);
-  await waitUntilHealthy();
+  await waitUntilReady();
   console.log(`Back:   ${service}`);
 }
 
+// Postgres stops answering, but its connections stay open: nothing tells the services it is gone.
+async function freezePostgres(): Promise<void> {
+  compose(['pause', 'postgres']);
+  console.log('Frozen: postgres');
+  await new Promise((r) => setTimeout(r, FREEZE_MS));
+  compose(['unpause', 'postgres']);
+  await Promise.all([walletReady(), gameReady()]);
+  console.log('Back:   postgres');
+}
+
 function restoreAll(): void {
+  try {
+    compose(['unpause', 'postgres']);
+  } catch {
+    // it was not frozen
+  }
   start('postgres');
   start('game');
   startWallet(NO_FAULTS);
@@ -51,14 +69,15 @@ process.once('SIGINT', () => {
 try {
   console.log('Starting the wallet with faults:', FAULTS);
   startWallet(FAULTS);
-  await walletHealthy();
+  await walletReady();
   await runLoad('chaos', async () => {
-    await killAndRestart('wallet', walletHealthy);
-    await killAndRestart('postgres', walletHealthy); // both services must reconnect by themselves
-    await killAndRestart('game', gameHealthy); // the rounds it was playing are finished by recovery
+    await killAndRestart('wallet', walletReady);
+    await killAndRestart('postgres', walletReady); // both services must reconnect by themselves
+    await freezePostgres();
+    await killAndRestart('game', gameReady); // the rounds it was playing are finished by recovery
   });
 } finally {
   restoreAll();
-  await walletHealthy(); // so the next command doesn't hit a restarting wallet
+  await walletReady(); // so the next command doesn't hit a restarting wallet
   console.log('Wallet faults switched off');
 }

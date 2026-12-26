@@ -90,7 +90,7 @@ a handful of fixed operations, so plain HTTP is enough.
 ## What our sandbox does not prove
 
 - It has never run on AWS or under production traffic. The numbers come from one laptop.
-- The chaos run kills each service, one at a time. Postgres restarts in place, which is simpler than a
+- The chaos run kills each service, and freezes Postgres, one at a time. Postgres restarts in place, which is simpler than a
   real failover to a standby.
 - It has no authentication, real payments, or regulatory features such as player limits.
 
@@ -101,7 +101,7 @@ The full list of changes needed is in [the AWS design](aws.md#what-must-change-b
 1. **The problem (1 min).** A bet times out. Did the money move? Nobody knows.
 2. **The rules (2 min).** Same ID on every retry, a ledger that is never edited, one lock per player.
 3. **Demo (3 min).** Run `pnpm chaos`: the wallet, Postgres and the game server are killed in
-   turn, and reconciliation shows 0 mismatches. It takes about 80 seconds, so talk while it runs.
+   turn, Postgres is also frozen, and reconciliation shows 0 mismatches. It takes about 90 seconds, so talk while it runs.
 4. **The comparison (2 min).** Lesson 1, with the 100 and 80 example. Then what the sample does better.
 5. **Discussion (2 min).** Questions for the team:
    - What happens in our wallet if a provider sends the same debit twice?
