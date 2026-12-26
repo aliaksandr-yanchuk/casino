@@ -1,8 +1,12 @@
 import { defineConfig } from 'vitest/config';
 
+// Tests get their own database: they leave unfinished rounds behind, which the game server running
+// in Docker would otherwise try to recover. Created by the global setup.
+process.env.DATABASE_URL ??= 'postgres://wallet:wallet@localhost:5432/wallet_test';
+
 export default defineConfig({
   test: {
     include: ['packages/*/src/**/*.test.ts', 'services/*/src/**/*.test.ts', 'scripts/*.test.ts'],
-    globalSetup: ['services/wallet/src/test-setup.ts'],
+    globalSetup: ['scripts/test-setup.ts'],
   },
 });

@@ -1,8 +1,8 @@
 import pg from 'pg';
+import { migrate } from '@casino/shared';
 import { shutdownTracing } from '@casino/shared/instrumentation';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
-import { migrate } from './migrate.ts';
 
 const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
 const faults = {
@@ -14,7 +14,7 @@ const faults = {
 const app = buildApp(pool, config.LOG_LEVEL, faults);
 app.log.info({ faults }, 'fault injection settings');
 
-const applied = await migrate(pool);
+const applied = await migrate(pool, new URL('../migrations/', import.meta.url), 'schema_migrations');
 app.log.info({ applied }, 'migrations done');
 
 // Docker sends SIGTERM on stop: finish in-flight requests, then close the pool.

@@ -1,11 +1,14 @@
 import { trace } from '@opentelemetry/api';
 import Fastify from 'fastify';
+import type pg from 'pg';
 import { z, ZodError } from 'zod';
+import { surviveLostConnections } from '@casino/shared';
 import { playRound, RoundRequest } from './rounds.ts';
 import type { WalletOptions } from './wallet-client.ts';
 
-export function buildApp(logLevel: string, wallet: WalletOptions) {
+export function buildApp(pool: pg.Pool, logLevel: string, wallet: WalletOptions) {
   const app = Fastify({ logger: { level: logLevel } });
+  surviveLostConnections(pool, app.log);
   // Without a Fastify instrumentation the HTTP span is only called "POST"; name it after the route.
   app.addHook('onRequest', async (req) => {
     trace.getActiveSpan()?.updateName(`${req.method} ${req.routeOptions.url ?? req.url}`);
@@ -13,7 +16,7 @@ export function buildApp(logLevel: string, wallet: WalletOptions) {
 
   app.get('/health', async () => ({ status: 'ok' }));
 
-  app.post('/rounds', async (req) => playRound(wallet, req.log, RoundRequest.parse(req.body)));
+  app.post('/rounds', async (req) => playRound({ pool, wallet }, req.log, RoundRequest.parse(req.body)));
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) {

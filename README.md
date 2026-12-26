@@ -6,8 +6,10 @@ game servers call to debit bets and credit wins. Two TypeScript services, Postgr
 - `services/wallet`: the wallet. An append-only ledger in Postgres, row locking, idempotent
   debit / credit / rollback, and switchable fault injection.
 - `services/game`: a fake game server. It plays rounds and calls the wallet, retrying with the
-  same transactionId and rolling back debits it could not confirm.
-- `packages/shared`: Money helpers, zod schemas for the wallet API, and the OpenTelemetry setup.
+  same transactionId and rolling back debits it could not confirm. Rounds are saved in Postgres, so
+  a crash does not lose them.
+- `packages/shared`: Money helpers, zod schemas for the wallet API, database helpers, and the
+  OpenTelemetry setup.
 
 No real money, operators or game providers.
 
@@ -18,8 +20,8 @@ Needs Docker, Node 26 (`nvm use`) and pnpm.
 ```sh
 pnpm install
 docker compose up -d --build      # postgres, jaeger, wallet :3001, game :3002
-pnpm chaos                        # load + faults + wallet and Postgres kills + reconciliation, about 1 minute
-pnpm test                         # needs the postgres container running
+pnpm chaos                        # load + faults + killing every service + reconciliation, about 80 s
+pnpm test                         # needs the postgres container running; uses its own database
 ```
 
 Play a round:
@@ -94,11 +96,29 @@ retry with the **same** transactionId.
 
 A round has exactly one debit and ends exactly once, with a credit or a rollback.
 
+## If the game server crashes
+
+The game server saves each round in `game.rounds`. The status is changed **before** the matching
+wallet call, and the transactionIds are fixed when the round is created.
+
+| Saved status | Recovery |
+|---|---|
+| `debiting` | rolls back: refunds the bet, or blocks a debit that arrives late |
+| `crediting` | sends the same credit again. The win was saved with this status, so it is not drawn again |
+| `rolling_back` | sends the same rollback again |
+| `completed`, `rolled_back`, `rejected` | nothing: the round is finished |
+
+Every 2 seconds, each game server looks for unfinished rounds unchanged for 10 seconds
+(`services/game/src/recovery.ts`). If such a round is in fact still running, the status decides: a
+round is paid only if it is still `debiting` when the debit is confirmed.
+
+`POST /rounds` can therefore answer 500, or not at all, for a round that is finished later.
+
 ## Load, chaos and reconciliation
 
 ```sh
 pnpm load                         # 2,000 rounds, 20 players, no faults
-pnpm chaos                        # the same with faults on; the wallet, then Postgres, is killed (SIGKILL) midway
+pnpm chaos                        # the same with faults on; wallet, Postgres and game are killed (SIGKILL) in turn
 pnpm reconcile [playerPrefix]     # only the ledger checks
 ```
 
@@ -108,18 +128,19 @@ Reconciliation lists every exception and exits with code 1 if there are any:
 - (b) no transactionId debited twice
 - (c) every round is closed or rolled back
 
-`load` and `chaos` check only the players they created. They also compare each wallet balance with
-the results the game server reported, which catches a ledger that is consistent but wrong.
-`pnpm reconcile` without a prefix also lists the rounds that unit tests leave open on purpose.
+`load` and `chaos` check only the players they created. They also wait until every round is finished,
+and compare the wallet balances with the saved rounds, and those with the answers players got. This
+catches a ledger that is consistent but wrong.
 `docker compose down -v` gives a clean start, and deletes all data.
 
 Example results on a laptop:
 
 | | `pnpm load` | `pnpm chaos` |
 |---|---|---|
-| Rounds | 2,000 completed | 1,957 completed, 43 rolled back |
+| Rounds | 2,000 completed | 2,024 completed, 33 rolled back |
 | Wallet calls answered in under 300 ms (target 99.9%) | 100% | 21% |
-| p95 latency of wallet calls | 25 ms | 1,002 ms |
+| p95 latency of wallet calls | 31 ms | 1,001 ms |
+| Rounds without an answer, finished by recovery | 0 | 57 |
 | Mismatches | 0 | 0 |
 
 The chaos run misses the latency target by design: it injects delays of up to 1,200 ms, and the
@@ -139,9 +160,11 @@ game server gives up at 1,000 ms. The point is the last row.
 - **Correct and fast are separate questions.** Under chaos the wallet is slow and often fails, and
   every cent still adds up.
 
-Known limitation: the game server keeps pending credits and rollbacks in memory. If it crashes, a
-round can stay open, and reconciliation reports it. The production fix is an outbox table plus a
-recovery job.
+- **A crash must not lose a round.** Each step is saved before it is sent, so another process can
+  finish the round with the same transactionIds.
+
+Known limitation: if the player's connection drops and their app sends the bet again, that is a new
+round with a new bet. The fix is a request ID chosen by the app, checked by the game server.
 
 ## Further reading
 

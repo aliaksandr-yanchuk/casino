@@ -22,6 +22,8 @@ const sdk = new NodeSDK({
       '@opentelemetry/instrumentation-fs': { enabled: false },
       '@opentelemetry/instrumentation-dns': { enabled: false },
       '@opentelemetry/instrumentation-net': { enabled: false },
+      // No traces for queries outside a request, e.g. the game server polling for stuck rounds.
+      '@opentelemetry/instrumentation-pg': { requireParentSpan: true },
     }),
   ],
 });

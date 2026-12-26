@@ -11,41 +11,40 @@ function compose(args: string[], env = {}): void {
 
 // `up` recreates the container when its environment changed, and starts it if it is down.
 const startWallet = (faults: object) => compose(['up', '-d', '--no-deps', 'wallet'], faults);
-// `start` keeps the same container, and so its data. It does nothing if Postgres is running.
-const startPostgres = () => compose(['start', 'postgres']);
+// `start` keeps the same container, and so its data and logs. It does nothing if it is running.
+const start = (service: string) => compose(['start', service]);
 
-// The wallet's /health also checks its database.
-async function walletHealthy(): Promise<void> {
+const walletHealthy = () => healthy('http://localhost:3001/health'); // also checks its database
+const gameHealthy = () => healthy('http://localhost:3002/health');
+
+async function healthy(url: string): Promise<void> {
   for (let i = 0; i < 60; i++) {
-    const ok = await fetch('http://localhost:3001/health').then((r) => r.ok, () => false);
+    const ok = await fetch(url).then((r) => r.ok, () => false);
     if (ok) return;
     await new Promise((r) => setTimeout(r, 500));
   }
-  throw new Error('The wallet did not become healthy within 30 s');
+  throw new Error(`${url} did not become healthy within 30 s`);
 }
 
-async function killAndRestartWallet(): Promise<void> {
-  compose(['kill', 'wallet']); // SIGKILL: no clean shutdown, open transactions are cut off
-  console.log('Wallet killed');
+// SIGKILL: no clean shutdown. Open transactions are cut off and memory is lost.
+async function killAndRestart(service: string, waitUntilHealthy: () => Promise<void>): Promise<void> {
+  compose(['kill', service]);
+  console.log(`Killed: ${service}`);
   await new Promise((r) => setTimeout(r, DOWNTIME_MS));
-  startWallet(FAULTS);
-  await walletHealthy();
-  console.log('Wallet is back');
+  start(service);
+  await waitUntilHealthy();
+  console.log(`Back:   ${service}`);
 }
 
-async function killAndRestartPostgres(): Promise<void> {
-  compose(['kill', 'postgres']); // SIGKILL: committed entries must survive Postgres's crash recovery
-  console.log('Postgres killed');
-  await new Promise((r) => setTimeout(r, DOWNTIME_MS));
-  startPostgres();
-  await walletHealthy(); // the wallet must reconnect by itself: nobody restarts it here
-  console.log('Postgres is back');
-}
-
-// Ctrl+C must not leave Postgres dead, or the wallet dead or faulty.
-process.once('SIGINT', () => {
-  startPostgres();
+function restoreAll(): void {
+  start('postgres');
+  start('game');
   startWallet(NO_FAULTS);
+}
+
+// Ctrl+C must not leave anything dead, or the wallet faulty.
+process.once('SIGINT', () => {
+  restoreAll();
   process.exit(130);
 });
 
@@ -54,12 +53,12 @@ try {
   startWallet(FAULTS);
   await walletHealthy();
   await runLoad('chaos', async () => {
-    await killAndRestartWallet();
-    await killAndRestartPostgres();
+    await killAndRestart('wallet', walletHealthy);
+    await killAndRestart('postgres', walletHealthy); // both services must reconnect by themselves
+    await killAndRestart('game', gameHealthy); // the rounds it was playing are finished by recovery
   });
 } finally {
-  startPostgres();
-  startWallet(NO_FAULTS);
+  restoreAll();
   await walletHealthy(); // so the next command doesn't hit a restarting wallet
   console.log('Wallet faults switched off');
 }

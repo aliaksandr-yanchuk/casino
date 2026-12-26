@@ -38,7 +38,10 @@ services:
     build: { context: ., args: { SERVICE: game } }
     environment:
       WALLET_URL: http://wallet:3001
+      DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet
       OTEL_SERVICE_NAME: game
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports: ["3002:3002"]
-    depends_on: [wallet]
+    depends_on:
+      postgres: { condition: service_healthy }
+      wallet: { condition: service_started }

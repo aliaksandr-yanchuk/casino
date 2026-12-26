@@ -5,6 +5,7 @@ import { buildApp as buildWallet } from '@casino/wallet/app';
 import { config as walletConfig } from '@casino/wallet/config';
 import { noFaults, type Faults } from '@casino/wallet/faults';
 import { buildApp } from './app.ts';
+import { recoverRounds } from './recovery.ts';
 
 const pool = new pg.Pool({ connectionString: walletConfig.DATABASE_URL });
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -16,17 +17,23 @@ afterAll(() => pool.end());
 const GAME_TIMEOUT_MS = 200;
 
 // A real wallet on a random port with the given faults, and a game server that calls it over HTTP.
-async function start(faults: Partial<Faults> = {}) {
-  const wallet = buildWallet(pool, 'silent', { ...noFaults, ...faults });
+// `beforeAnswer` runs once per path, after the wallet has committed but before the game gets the answer.
+async function start(faults: Partial<Faults> = {}, beforeAnswer: Record<string, () => Promise<void>> = {}) {
+  const appPool = new pg.Pool({ connectionString: walletConfig.DATABASE_URL });
+  const wallet = buildWallet(appPool, 'silent', { ...noFaults, ...faults });
   // Every answer the wallet produced, including ones the game never received.
   const responses: Array<{ url: string; status: number; body: string }> = [];
   wallet.addHook('onSend', async (req, reply, payload) => {
     responses.push({ url: req.routeOptions.url ?? '', status: reply.statusCode, body: String(payload) });
+    const hook = beforeAnswer[req.url];
+    delete beforeAnswer[req.url]; // once: recovery itself calls the wallet too
+    await hook?.();
     return payload;
   });
   const url = await wallet.listen({ port: 0, host: '127.0.0.1' });
-  const game = buildApp('silent', { url, timeoutMs: GAME_TIMEOUT_MS, retryBaseMs: 5 });
-  cleanups.push(() => wallet.close(), () => game.close());
+  const options = { url, timeoutMs: GAME_TIMEOUT_MS, retryBaseMs: 5 };
+  const game = buildApp(appPool, 'silent', options);
+  cleanups.push(() => appPool.end(), () => wallet.close(), () => game.close());
 
   const playerId = `player-${randomUUID()}`;
   const dep = await wallet.inject({
@@ -45,7 +52,9 @@ async function start(faults: Partial<Faults> = {}) {
     expect(res.statusCode).toBe(200);
     return res.json();
   };
-  return { playerId, play, responses };
+  // Treats every unfinished round as stale. Only this file plays rounds in the test database.
+  const recover = () => recoverRounds({ pool: appPool, wallet: options }, game.log, 0);
+  return { playerId, play, responses, wallet, recover };
 }
 
 // Scripted "random" for the wallet's faults: returns `values` in order, then `then` forever.
@@ -191,5 +200,103 @@ describe('game rounds', () => {
     // Let slow copies finish: a late copy of a rolled-back debit must not move money.
     await new Promise((r) => setTimeout(r, GAME_TIMEOUT_MS * 2));
     expect(await balanceOf(playerId)).toBe(expected);
+  });
+});
+
+describe('recovery after a game server crash', () => {
+  // Leaves a round exactly as a crash would: the saved row, plus the wallet calls made before it.
+  async function crashedRound(
+    { playerId, wallet }: Awaited<ReturnType<typeof start>>,
+    saved: { status: string; win: number | null },
+    calls: Array<'debit' | 'credit' | 'rollback'>,
+  ) {
+    const { rows } = await pool.query(
+      "INSERT INTO game.rounds (player_id, currency, bet, status, win) VALUES ($1, 'EUR', 100, $2, $3) RETURNING *",
+      [playerId, saved.status, saved.win],
+    );
+    const roundId: string = rows[0].round_id;
+    const bodies = {
+      debit: { transactionId: rows[0].debit_tx_id, roundId, playerId, amount: 100, currency: 'EUR' },
+      credit: { transactionId: rows[0].credit_tx_id, roundId, playerId, amount: saved.win, currency: 'EUR' },
+      rollback: { transactionId: rows[0].rollback_tx_id, originalTransactionId: rows[0].debit_tx_id, roundId, playerId },
+    };
+    const send = (call: keyof typeof bodies) => wallet.inject({ method: 'POST', url: `/${call}`, payload: bodies[call] });
+    for (const call of calls) expect((await send(call)).statusCode).toBe(200);
+    return { roundId, send };
+  }
+
+  async function savedRound(playerId: string) {
+    const { rows } = await pool.query('SELECT round_id, status, win FROM game.rounds WHERE player_id = $1', [playerId]);
+    expect(rows).toHaveLength(1);
+    return rows[0] as { round_id: string; status: string; win: string | null };
+  }
+
+  it.each([
+    { crash: 'before the debit was booked', status: 'debiting', win: null, calls: [], ends: 'rolled_back', entries: ['rollback 0'], balance: 1000 },
+    { crash: 'after the debit was booked', status: 'debiting', win: null, calls: ['debit'], ends: 'rolled_back', entries: ['debit -100', 'rollback 100'], balance: 1000 },
+    { crash: 'before the win was paid', status: 'crediting', win: 200, calls: ['debit'], ends: 'completed', entries: ['debit -100', 'credit 200'], balance: 1100 },
+    { crash: 'after the win was paid', status: 'crediting', win: 200, calls: ['debit', 'credit'], ends: 'completed', entries: ['debit -100', 'credit 200'], balance: 1100 },
+    { crash: 'before the rollback was booked', status: 'rolling_back', win: null, calls: ['debit'], ends: 'rolled_back', entries: ['debit -100', 'rollback 100'], balance: 1000 },
+    { crash: 'after the rollback was booked', status: 'rolling_back', win: null, calls: ['debit', 'rollback'], ends: 'rolled_back', entries: ['debit -100', 'rollback 100'], balance: 1000 },
+  ] as const)('crash $crash', async ({ status, win, calls, ends, entries, balance }) => {
+    const env = await start();
+    const { roundId } = await crashedRound(env, { status, win }, [...calls]);
+    await Promise.all([env.recover(), env.recover()]); // two game servers at once
+    await env.recover(); // nothing left to do
+
+    expect((await savedRound(env.playerId)).status).toBe(ends);
+    expect(await entriesOfRound(roundId)).toEqual(entries);
+    expect(await balanceOf(env.playerId)).toBe(balance);
+  });
+
+  it('rejects a debit that was still on its way when the round was recovered', async () => {
+    const env = await start();
+    const { roundId, send } = await crashedRound(env, { status: 'debiting', win: null }, []);
+    await env.recover();
+
+    expect((await send('debit')).json().error.code).toBe('TRANSACTION_ROLLED_BACK');
+    expect(await entriesOfRound(roundId)).toEqual(['rollback 0']);
+  });
+
+  it('keeps the round and tries again when the wallet does not answer', async () => {
+    const random = script([0.99, 0]); // the debit passes, the first credit gets a 500
+    const env = await start({ errorRate: 0.5, random });
+    const { roundId } = await crashedRound(env, { status: 'crediting', win: 200 }, ['debit']);
+    await env.recover();
+    expect((await savedRound(env.playerId)).status).toBe('crediting');
+
+    await env.recover();
+    expect((await savedRound(env.playerId)).status).toBe('completed');
+    expect(await entriesOfRound(roundId)).toEqual(['debit -100', 'credit 200']);
+  });
+
+  it('marks the round rejected when the player does not exist', async () => {
+    const env = await start();
+    const { rows } = await pool.query(
+      "INSERT INTO game.rounds (player_id, currency, bet) VALUES ($1, 'EUR', 100) RETURNING round_id",
+      [`nobody-${randomUUID()}`],
+    );
+    await env.recover();
+    const saved = await pool.query('SELECT status FROM game.rounds WHERE round_id = $1', [rows[0].round_id]);
+    expect(saved.rows[0].status).toBe('rejected');
+  });
+
+  it('a live round that recovery took over during the debit is refunded, never paid', async () => {
+    const env = await start({}, { '/debit': () => env.recover() });
+    const round = await env.play(100);
+
+    expect(round.status).toBe('rolled_back');
+    expect((await savedRound(env.playerId)).status).toBe('rolled_back');
+    expect(await entriesOfRound(round.roundId)).toEqual(['debit -100', 'rollback 100']);
+    expect(await balanceOf(env.playerId)).toBe(1000);
+  });
+
+  it('a live round that recovery took over during the credit is paid once', async () => {
+    const env = await start({}, { '/credit': () => env.recover() });
+    const round = await env.play(100);
+
+    expect(round.status).toBe('completed');
+    expect((await savedRound(env.playerId)).win).toBe(String(round.win.amount));
+    expect(await entriesOfRound(round.roundId)).toEqual(['debit -100', `credit ${round.win.amount}`]);
   });
 });
