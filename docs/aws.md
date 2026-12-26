@@ -1,7 +1,7 @@
 # The wallet on AWS: design
 
 How the wallet sandbox could run on AWS, why each part was chosen, and what happens when parts fail.
-This is a design only. Nothing here has been deployed.
+The Terraform code is in [infra/](../infra/README.md). Nothing has been deployed yet.
 
 **In short:** keep the money path simple and synchronous (containers and Postgres). Use events only
 for work that happens after the money has moved.
@@ -73,22 +73,29 @@ Found by reading our own code with AWS in mind.
 |---|---|---|
 | 1 | A lost database connection used to crash the wallet, and a silent one blocked requests forever. **Fixed:** time limits, and a connection is closed after a timeout. `pnpm chaos` kills and freezes Postgres | Nothing more here. Check the limits against a real failover |
 | 2 | `/health` used to fail when the database was down, which would make ECS replace every task during a failover. **Fixed:** `/health` means alive, `/ready` also checks the database | Use `/health` for the load balancer, and `/ready` for alarms |
-| 3 | No authentication: anyone who can reach the wallet can move money | Signed requests per provider, WAF, rate limits. Secrets in Secrets Manager |
+| 3 | No authentication: anyone who can reach the wallet can move money. The Terraform code therefore lets in only one address range | Signed requests per provider, HTTPS, WAF, rate limits |
 | 4 | `POST /deposit` is open, for test setup | Remove it. Deposits come from a payments service |
 | 5 | Fault injection is switched on by environment variables | Refuse to start if they are set in production |
 | 6 | The wallet runs migrations at startup, as the owner of the tables | A separate deploy step. The wallet's own database user gets no rights to update or delete ledger rows |
 | 7 | Pending credits and rollbacks used to live only in the game server's memory. **Fixed:** rounds are saved and recovered | Nothing more here. The player's app must keep its `requestId` until it has a result |
 | 8 | Reconciliation reports every open round and scans the full ledger | Ignore rounds younger than a few minutes, and check in time ranges |
-| 9 | The database connection is not encrypted | TLS with certificate checks |
+| 9 | The database connection used to be unencrypted. **Fixed for AWS:** the database refuses connections without TLS, and the services check its certificate | Nothing more here |
 
 ### Two numbers to watch
 
-- **Connections.** Each wallet task opens up to 10 (the `pg` default). Four tasks use 40, and a deploy
-  that runs old and new tasks side by side uses 80. That must stay below the Postgres limit, with room
+- **Connections.** Each task opens up to 10. Two wallets, two game servers and one reporting task use 50, and a deploy
+  that runs old and new tasks side by side uses 100. That must stay below the Postgres limit (200, checked by a test), with room
   for other services and for people. Each wallet's publisher uses one of its 10 connections.
 - **Shutdown time.** ECS sends SIGTERM, waits 30 seconds by default, then kills the task. Our
   services finish open requests on SIGTERM. A credit still retrying after 30 seconds is cut off, and
   recovery in another game server task finishes it.
+
+## What the Terraform code leaves out
+
+It is a first version for a test account, so it has less than the diagram above: no WAF, HTTPS, EventBridge
+or scheduled reconciliation, and one NAT gateway instead of one per zone. Its alarms cover dead letters, old
+unread events, server errors and database connections. [infra/README.md](../infra/README.md) lists what is
+only acceptable in a sandbox.
 
 ## Monitoring
 
@@ -108,7 +115,7 @@ collector, without changing the services' own code.
 
 1. ~~Fix items 1 and 2.~~ Done.
 2. ~~Add the outbox, publisher and one example consumer locally.~~ Done.
-3. Write the infrastructure as code (Terraform or CDK, whichever the team uses).
+3. ~~Write the infrastructure as code.~~ Done with Terraform, not deployed.
 4. Deploy to a test account and repeat the chaos run with a real RDS failover.
 
 ## Open questions

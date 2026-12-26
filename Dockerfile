@@ -10,6 +10,9 @@ COPY services/game/package.json services/game/
 COPY services/reporting/package.json services/reporting/
 RUN pnpm install --frozen-lockfile --prod
 
+# Amazon's certificates, to check that the database on AWS is the real one. Not used locally.
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+
 COPY packages packages
 COPY services services
 

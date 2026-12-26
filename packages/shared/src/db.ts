@@ -7,6 +7,7 @@ const LOCK_ID = 727001; // any constant; shared by everyone who runs migrations
 // no answers) can't block them forever. Longer than the game server's 1 s timeout: a slow debit can
 // still finish, and its retry gets the saved result.
 export const dbLimits = {
+  max: 10, // connections per process; infra/tests checks that all of them fit into the database's limit
   connectionTimeoutMillis: 2000, // to get a connection, including waiting for a free one
   statement_timeout: 2000, // Postgres stops the query itself, e.g. one that waits for a row lock
   query_timeout: 3000, // we stop waiting: Postgres would have answered by now, so it is silent
