@@ -1,14 +1,15 @@
 import pg from 'pg';
 import { migrate } from '../packages/shared/src/index.ts';
 
-// Vitest global setup: create the test database if needed and bring both schemas up to date.
+// Vitest global setup: start with an empty test database, so that rounds left unfinished by an
+// earlier failed run can't disturb the recovery tests.
 export async function setup() {
   const url = new URL(process.env.DATABASE_URL!);
   const name = url.pathname.slice(1);
   const admin = new pg.Client({ connectionString: new URL('/postgres', url).href });
   await admin.connect();
-  const { rowCount } = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
-  if (rowCount === 0) await admin.query(`CREATE DATABASE ${admin.escapeIdentifier(name)}`);
+  await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  await admin.query(`CREATE DATABASE ${name}`);
   await admin.end();
 
   const pool = new pg.Pool({ connectionString: url.href });

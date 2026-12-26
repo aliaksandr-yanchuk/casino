@@ -21,7 +21,7 @@ Needs Docker, Node 26 (`nvm use`) and pnpm.
 pnpm install
 docker compose up -d --build      # postgres, jaeger, wallet :3001, game :3002
 pnpm chaos                        # load + faults + killing every service + reconciliation, about 80 s
-pnpm test                         # needs the postgres container running; uses its own database
+pnpm test                         # needs the postgres container running; recreates its own database
 ```
 
 Play a round:
