@@ -36,32 +36,37 @@ export async function runLoad(name: string, onHalfway?: () => Promise<void>): Pr
   console.log(`${ROUNDS} rounds, ${PLAYERS} players (${prefix}*), ${CONCURRENCY} at a time`);
 
   const answers = new Map<string, string>(); // roundId → what the game server told the player
+  let askedAgain = 0;
   let started = 0;
   let finished = 0;
   let halfway: Promise<void> | undefined;
   const worker = async () => {
     while (started++ < ROUNDS) {
       const playerId = players[Math.floor(Math.random() * players.length)]!;
-      // Without an answer (the game server or its database is down) wait, then play a new round.
-      let round;
-      while (!(round = await playRound(playerId))) await new Promise((r) => setTimeout(r, 500));
+      const { round, attempts } = await tapBet(playerId);
+      if (attempts > 1) askedAgain++;
       answers.set(round.roundId, summary(round.status, round.win?.amount));
       if (++finished === ROUNDS / 2) halfway = onHalfway?.();
     }
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   await halfway;
-  console.log(`${answers.size} rounds answered in ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+  console.log(`${ROUNDS} taps answered in ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+  console.log(`  had to ask again:     ${askedAgain}`);
 
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_URL ?? 'postgres://wallet:wallet@localhost:5432/wallet',
   });
-  const rounds = await finishedRounds(pool, prefix);
+  const { rows: rounds } = await pool.query<SavedRound>(
+    'SELECT round_id, player_id, status, win FROM game.rounds WHERE starts_with(player_id, $1)',
+    [prefix],
+  );
   await pool.end();
   // Requests the game gave up on may still be running in the wallet; let them land first.
   await new Promise((r) => setTimeout(r, 3000));
-  console.log('All rounds:           ', count(rounds.map((r) => r.status)));
-  console.log('  of these, no answer:', count(rounds.filter((r) => !answers.has(r.round_id)).map((r) => r.status)));
+  const statuses: Record<string, number> = {};
+  for (const { status } of rounds) statuses[status] = (statuses[status] ?? 0) + 1;
+  console.log(`  rounds played:        ${rounds.length}`, statuses);
   reportWalletCalls(prefix, startedAt);
   await runReconcile(prefix);
 
@@ -84,15 +89,30 @@ export async function runLoad(name: string, onHalfway?: () => Promise<void>): Pr
     console.log(`  round ${roundId}: player was told "${answer}", saved is "${saved.get(roundId)}"`);
   }
   console.log(`Answers vs saved rounds: ${broken.length} mismatches`);
-  if (wrong > 0 || broken.length > 0) process.exitCode = 1;
+  // One tap, one round: a retry must neither play a second round nor lose the first.
+  const onePerTap = rounds.length === ROUNDS && answers.size === ROUNDS;
+  console.log(`One round per tap: ${onePerTap ? 'yes' : `NO, ${ROUNDS} taps, ${rounds.length} rounds, ${answers.size} answered`}`);
+  if (wrong > 0 || broken.length > 0 || !onePerTap) process.exitCode = 1;
 }
 
-async function playRound(playerId: string) {
-  try {
-    return await request(`${GAME}/rounds`, { playerId, bet: { amount: BET, currency: 'EUR' } });
-  } catch {
-    return undefined;
+// Behaves like a player's app: one requestId per tap, sent again until there is a result.
+async function tapBet(playerId: string) {
+  const body = JSON.stringify({ requestId: randomUUID(), playerId, bet: { amount: BET, currency: 'EUR' } });
+  for (let attempts = 1; attempts <= 120; attempts++) {
+    const answer = await fetch(`${GAME}/rounds`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    })
+      .then(async (res) => ({ status: res.status, round: (await res.json()) as any }))
+      .catch(() => undefined); // no answer: the game server is down or was killed
+    if (answer?.status === 200) return { round: answer.round, attempts };
+    if (answer && answer.status >= 400 && answer.status < 500) {
+      throw new Error(`/rounds answered ${answer.status}: ${JSON.stringify(answer.round)}`);
+    }
+    await new Promise((r) => setTimeout(r, 500)); // pending, 5xx or no answer
   }
+  throw new Error(`No result after 60 s for ${body}`);
 }
 
 interface SavedRound {
@@ -102,26 +122,7 @@ interface SavedRound {
   win: string | null;
 }
 
-// Waits until the game server's recovery has finished every round, and returns them all.
-async function finishedRounds(pool: pg.Pool, prefix: string): Promise<SavedRound[]> {
-  for (let i = 0; i < 60; i++) {
-    const { rows } = await pool.query<SavedRound>(
-      'SELECT round_id, player_id, status, win FROM game.rounds WHERE starts_with(player_id, $1)',
-      [prefix],
-    );
-    if (rows.every((r) => ['completed', 'rolled_back', 'rejected'].includes(r.status))) return rows;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  throw new Error('Some rounds are still unfinished after 60 s');
-}
-
 const summary = (status: string, win?: number | string) => (win === undefined ? status : `${status}, win ${win}`);
-
-function count(statuses: string[]): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const status of statuses) counts[status] = (counts[status] ?? 0) + 1;
-  return counts;
-}
 
 // Reads the game server's "wallet call" log lines: one per HTTP attempt, retries included.
 function reportWalletCalls(prefix: string, startedAt: number): void {

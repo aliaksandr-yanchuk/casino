@@ -34,11 +34,11 @@ async function recoverRound(game: Game, log: FastifyBaseLogger, round: RoundRow)
   const attributes = { 'casino.round_id': round.round_id, 'casino.player_id': round.player_id };
   await tracer.startActiveSpan('recover round', { attributes }, async (span) => {
     try {
-      const result =
+      const answered =
         round.status === 'crediting'
           ? await sendCredit(game, roundLog, round, 1)
-          : await sendRollback(game, roundLog, round, 1, 'rolled_back');
-      if (result.kind !== 'unknown') roundLog.info({ from: round.status }, 'round recovered');
+          : await sendRollback(game, roundLog, round, 1);
+      if (answered) roundLog.info({ from: round.status }, 'round recovered');
     } catch (err) {
       roundLog.error({ err }, 'round cannot be recovered');
     } finally {

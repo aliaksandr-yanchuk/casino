@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp as buildWallet } from '@casino/wallet/app';
 import { config as walletConfig } from '@casino/wallet/config';
 import { noFaults, type Faults } from '@casino/wallet/faults';
@@ -43,18 +43,21 @@ async function start(faults: Partial<Faults> = {}, beforeAnswer: Record<string, 
   });
   expect(dep.statusCode).toBe(200);
 
-  const play = async (bet = 100) => {
-    const res = await game.inject({
+  // One tap on "bet". Send the same requestId again to retry it.
+  const tap = (requestId: string, amount = 100, player = playerId) =>
+    game.inject({
       method: 'POST',
       url: '/rounds',
-      payload: { playerId, bet: { amount: bet, currency: 'EUR' } },
+      payload: { requestId, playerId: player, bet: { amount, currency: 'EUR' } },
     });
+  const play = async (bet = 100) => {
+    const res = await tap(randomUUID(), bet);
     expect(res.statusCode).toBe(200);
     return res.json();
   };
   // Treats every unfinished round as stale. Only this file plays rounds in the test database.
   const recover = () => recoverRounds({ pool: appPool, wallet: options }, game.log, 0);
-  return { playerId, play, responses, wallet, recover };
+  return { playerId, play, tap, responses, wallet, recover };
 }
 
 // Scripted "random" for the wallet's faults: returns `values` in order, then `then` forever.
@@ -211,7 +214,8 @@ describe('recovery after a game server crash', () => {
     calls: Array<'debit' | 'credit' | 'rollback'>,
   ) {
     const { rows } = await pool.query(
-      "INSERT INTO game.rounds (player_id, currency, bet, status, win) VALUES ($1, 'EUR', 100, $2, $3) RETURNING *",
+      `INSERT INTO game.rounds (request_id, player_id, currency, bet, status, win)
+       VALUES ('tap-1', $1, 'EUR', 100, $2, $3) RETURNING *`,
       [playerId, saved.status, saved.win],
     );
     const roundId: string = rows[0].round_id;
@@ -241,9 +245,13 @@ describe('recovery after a game server crash', () => {
   ] as const)('crash $crash', async ({ status, win, calls, ends, entries, balance }) => {
     const env = await start();
     const { roundId } = await crashedRound(env, { status, win }, [...calls]);
+    // The app gets no answer and asks again: first too early, later with the recovered result.
+    const early = await env.tap('tap-1');
+    expect({ code: early.statusCode, body: early.json() }).toEqual({ code: 202, body: { status: 'pending', roundId } });
     await Promise.all([env.recover(), env.recover()]); // two game servers at once
     await env.recover(); // nothing left to do
 
+    expect((await env.tap('tap-1')).json()).toMatchObject({ status: ends, roundId, balance: { amount: balance } });
     expect((await savedRound(env.playerId)).status).toBe(ends);
     expect(await entriesOfRound(roundId)).toEqual(entries);
     expect(await balanceOf(env.playerId)).toBe(balance);
@@ -272,13 +280,14 @@ describe('recovery after a game server crash', () => {
 
   it('marks the round rejected when the player does not exist', async () => {
     const env = await start();
-    const { rows } = await pool.query(
-      "INSERT INTO game.rounds (player_id, currency, bet) VALUES ($1, 'EUR', 100) RETURNING round_id",
-      [`nobody-${randomUUID()}`],
+    const nobody = `nobody-${randomUUID()}`;
+    await pool.query(
+      "INSERT INTO game.rounds (request_id, player_id, currency, bet) VALUES ('tap-1', $1, 'EUR', 100)",
+      [nobody],
     );
     await env.recover();
-    const saved = await pool.query('SELECT status FROM game.rounds WHERE round_id = $1', [rows[0].round_id]);
-    expect(saved.rows[0].status).toBe('rejected');
+    const res = await env.tap('tap-1', 100, nobody);
+    expect(res.json()).toMatchObject({ status: 'rejected', error: { code: 'PLAYER_NOT_FOUND' } });
   });
 
   it('a live round that recovery took over during the debit is refunded, never paid', async () => {
@@ -298,5 +307,87 @@ describe('recovery after a game server crash', () => {
     expect(round.status).toBe('completed');
     expect((await savedRound(env.playerId)).win).toBe(String(round.win.amount));
     expect(await entriesOfRound(round.roundId)).toEqual(['debit -100', `credit ${round.win.amount}`]);
+  });
+});
+
+describe('the same bet sent twice', () => {
+  const countRounds = async (playerId: string) =>
+    (await pool.query('SELECT 1 FROM game.rounds WHERE player_id = $1', [playerId])).rowCount;
+
+  it.each([
+    { result: 'a win', random: 0, win: 200, balance: 1100 },
+    { result: 'a loss', random: 0.99, win: 0, balance: 900 },
+  ])('repeats the answer after $result', async ({ random, win, balance }) => {
+    const { playerId, play, tap } = await start();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+    const first = await tap('tap-1');
+    vi.restoreAllMocks();
+    expect(first.json()).toMatchObject({ status: 'completed', win: { amount: win }, balance: { amount: balance } });
+
+    await play(50); // the balance moves on, but the repeated answer must not
+    const again = await tap('tap-1');
+    expect(again.statusCode).toBe(200);
+    expect(again.json()).toEqual(first.json());
+    expect(await countRounds(playerId)).toBe(2);
+  });
+
+  it('repeats a rejection, even when the bet could be paid by now', async () => {
+    const { playerId, tap, wallet } = await start();
+    const first = await tap('tap-1', 5000);
+    expect(first.json()).toMatchObject({ status: 'rejected', error: { code: 'INSUFFICIENT_FUNDS' } });
+
+    await wallet.inject({
+      method: 'POST',
+      url: `/players/${playerId}/deposit`,
+      payload: { transactionId: randomUUID(), amount: 9000, currency: 'EUR' },
+    });
+    expect((await tap('tap-1', 5000)).json()).toEqual(first.json());
+    expect((await tap('tap-2', 5000)).json().status).toBe('completed'); // a new tap plays
+  });
+
+  it('a rejection survives a crash before its rollback', async () => {
+    const env = await start();
+    await pool.query(
+      `INSERT INTO game.rounds (request_id, player_id, currency, bet, status, error)
+       VALUES ('tap-1', $1, 'EUR', 100, 'rolling_back', '{"code":"INSUFFICIENT_FUNDS","message":"no"}')`,
+      [env.playerId],
+    );
+    await env.recover();
+    expect((await env.tap('tap-1')).json()).toMatchObject({ status: 'rejected', error: { code: 'INSUFFICIENT_FUNDS' } });
+  });
+
+  it('10 copies at the same moment: one round, one debit', async () => {
+    const { playerId, tap } = await start();
+    const answers = await Promise.all(Array.from({ length: 10 }, () => tap('tap-1')));
+
+    const played = answers.filter((a) => a.statusCode === 200);
+    expect(played.length).toBeGreaterThan(0);
+    expect(answers.every((a) => a.statusCode === 200 || a.statusCode === 202)).toBe(true);
+    expect(new Set(answers.map((a) => a.json().roundId)).size).toBe(1);
+    expect(await countRounds(playerId)).toBe(1);
+    const { win, roundId } = played[0]!.json();
+    expect(await entriesOfRound(roundId)).toEqual(['debit -100', `credit ${win.amount}`]);
+  });
+
+  it('refuses a different bet with the same requestId', async () => {
+    const { playerId, tap } = await start();
+    await tap('tap-1', 100);
+    const res = await tap('tap-1', 200);
+    expect({ status: res.statusCode, code: res.json().error.code }).toEqual({ status: 409, code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await countRounds(playerId)).toBe(1);
+  });
+
+  it('two players may use the same requestId', async () => {
+    const a = await start();
+    const b = await start();
+    const [first, second] = [await a.tap('tap-1'), await b.tap('tap-1')];
+    expect([first.json().status, second.json().status]).toEqual(['completed', 'completed']);
+    expect(first.json().roundId).not.toBe(second.json().roundId);
+  });
+
+  it('needs a requestId', async () => {
+    const { tap } = await start();
+    const res = await tap(undefined as never);
+    expect({ status: res.statusCode, code: res.json().error.code }).toEqual({ status: 400, code: 'VALIDATION_ERROR' });
   });
 });

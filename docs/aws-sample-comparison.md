@@ -24,6 +24,7 @@ below are lessons, not criticism.
 | Infrastructure as code | **Yes** | Docker Compose only |
 | Correct balance under concurrency | No protection | **Row lock, tested with parallel debits** |
 | Safe retries | No transaction ID | **Same ID, booked once** |
+| Player's app sends a bet twice | Two bets: the server creates a new bet ID each time | **One round: the app sends the same request ID** |
 | Money history | Current balance only | **Append-only ledger** |
 | Crash in the middle of a bet | The bet or the payout can be lost | **Steps are saved first, and recovery finishes the round** |
 | Undoing a failed bet | None | **Rollback, even if it arrives before the debit** |

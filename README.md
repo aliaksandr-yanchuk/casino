@@ -30,9 +30,11 @@ Play a round:
 curl -s -H 'content-type: application/json' localhost:3001/players/p1/deposit \
   -d '{"transactionId":"dep-1","amount":1000,"currency":"EUR"}'
 curl -s -H 'content-type: application/json' localhost:3002/rounds \
-  -d '{"playerId":"p1","bet":{"amount":100,"currency":"EUR"}}'
+  -d '{"requestId":"tap-1","playerId":"p1","bet":{"amount":100,"currency":"EUR"}}'
 # → {"status":"completed","roundId":"…","bet":…,"win":…,"balance":…}
 ```
+
+Send the second command again and you get the same round. Use a new `requestId` for a new bet.
 
 Amounts are integers in minor units (cents).
 
@@ -84,6 +86,22 @@ request). Errors are `{ error: { code, message } }`:
 A 4xx is a final answer. After a timeout, a dropped connection or a 5xx the outcome is unknown:
 retry with the **same** transactionId.
 
+## Game API
+
+`POST /rounds` with `requestId, playerId, bet: { amount, currency }`. The player's app creates one
+`requestId` per tap on "bet", and sends the same one again if it gets no answer.
+
+| Answer | Meaning |
+|---|---|
+| `200` | the result: `completed`, `rejected` (e.g. `INSUFFICIENT_FUNDS`) or `rolled_back` (bet refunded). A repeated request gets the original result |
+| `202` `pending` | the round is still running or being recovered: ask again shortly |
+| `400` `VALIDATION_ERROR` | e.g. no `requestId` |
+| `409` `IDEMPOTENCY_CONFLICT` | this `requestId` was used for a different bet |
+| `5xx`, or no answer | the outcome is unknown: ask again |
+
+The app must remember the `requestId` until it has a result, even if it restarts. A rejection is final
+for its `requestId`: after a deposit, the next tap is a new request.
+
 ## Edge-case rules
 
 1. Same transactionId and same body: the original response again, no new ledger entry.
@@ -112,7 +130,8 @@ Every 2 seconds, each game server looks for unfinished rounds unchanged for 10 s
 (`services/game/src/recovery.ts`). If such a round is in fact still running, the status decides: a
 round is paid only if it is still `debiting` when the debit is confirmed.
 
-`POST /rounds` can therefore answer 500, or not at all, for a round that is finished later.
+The player gets no answer from the crashed server, but asking again with the same `requestId` returns
+the result as soon as the round is recovered.
 
 ## Load, chaos and reconciliation
 
@@ -128,19 +147,21 @@ Reconciliation lists every exception and exits with code 1 if there are any:
 - (b) no transactionId debited twice
 - (c) every round is closed or rolled back
 
-`load` and `chaos` check only the players they created. They also wait until every round is finished,
-and compare the wallet balances with the saved rounds, and those with the answers players got. This
-catches a ledger that is consistent but wrong.
+`load` and `chaos` check only the players they created. Like a real app, they ask again until every tap
+has a result. They then check that each tap gave exactly one round, and compare the wallet balances with
+the saved rounds, and those with the answers players got. This catches a ledger that is consistent but
+wrong.
 `docker compose down -v` gives a clean start, and deletes all data.
 
 Example results on a laptop:
 
 | | `pnpm load` | `pnpm chaos` |
 |---|---|---|
-| Rounds | 2,000 completed | 2,024 completed, 33 rolled back |
+| Rounds | 2,000 completed | 1,960 completed, 40 rolled back |
 | Wallet calls answered in under 300 ms (target 99.9%) | 100% | 21% |
-| p95 latency of wallet calls | 31 ms | 1,001 ms |
-| Rounds without an answer, finished by recovery | 0 | 57 |
+| p95 latency of wallet calls | 32 ms | 1,001 ms |
+| Taps that had to ask again | 0 | 60 |
+| Rounds per tap | exactly 1 | exactly 1 |
 | Mismatches | 0 | 0 |
 
 The chaos run misses the latency target by design: it injects delays of up to 1,200 ms, and the
@@ -162,9 +183,10 @@ game server gives up at 1,000 ms. The point is the last row.
 
 - **A crash must not lose a round.** Each step is saved before it is sent, so another process can
   finish the round with the same transactionIds.
+- **The same rule at every step.** App to game server and game server to wallet: the caller chooses an
+  ID, and a repeated ID returns the first result.
 
-Known limitation: if the player's connection drops and their app sends the bet again, that is a new
-round with a new bet. The fix is a request ID chosen by the app, checked by the game server.
+Known limitation: there is no authentication, so anyone can bet for any player.
 
 ## Further reading
 

@@ -59,7 +59,7 @@ a separate publisher sends it and marks it as sent.
 | Database failover (plan for one to two minutes) | New bets fail, and credits and rollbacks keep retrying | A Multi-AZ standby is synchronous, so committed entries survive |
 | The response is lost after commit | The caller sees a timeout and retries | The wallet returns the stored result |
 | EventBridge or a consumer is down | Bonuses and reports are late, bets are not affected | Unsent rows wait in the outbox, and failed messages go to a DLQ |
-| The game server dies during a round | The player gets no answer. The round is finished seconds later | Each step is saved first, and recovery repeats it with the same transactionId |
+| The game server dies during a round | The player gets no answer. The round is finished seconds later, and asking again returns its result | Each step is saved first, and recovery repeats it with the same transactionId |
 
 ## What must change before the code could run there
 
@@ -73,7 +73,7 @@ Found by reading our own code with AWS in mind.
 | 4 | `POST /deposit` is open, for test setup | Remove it. Deposits come from a payments service |
 | 5 | Fault injection is switched on by environment variables | Refuse to start if they are set in production |
 | 6 | The wallet runs migrations at startup, as the owner of the tables | A separate deploy step. The wallet's own database user gets no rights to update or delete ledger rows |
-| 7 | Pending credits and rollbacks used to live only in the game server's memory. **Fixed:** rounds are saved and recovered. Still open: a bet sent again by the player's app is a new round | A request ID chosen by the app |
+| 7 | Pending credits and rollbacks used to live only in the game server's memory. **Fixed:** rounds are saved and recovered | Nothing more here. The player's app must keep its `requestId` until it has a result |
 | 8 | Reconciliation reports every open round and scans the full ledger | Ignore rounds younger than a few minutes, and check in time ranges |
 | 9 | The database connection is not encrypted | TLS with certificate checks |
 
