@@ -19,9 +19,9 @@ below are lessons, not criticism.
 | Runs on | AppSync, Lambda, DynamoDB | Containers, Postgres |
 | Between services | GraphQL, EventBridge, SQS, Step Functions | HTTP with retries for money, SQS events for reporting |
 | Scaling with spiky traffic | **Strong:** serverless, scales on demand | Not addressed |
-| Login and permissions | **Strong:** Cognito for players, IAM for services | None |
-| Encryption and backups | **Strong:** encrypted tables, point-in-time recovery | None |
-| Infrastructure as code | **Yes** | Docker Compose only |
+| Login and permissions | **Strong:** Cognito for players, IAM for services | No login. One minimal IAM role per service in the Terraform code |
+| Encryption and backups | **Strong:** encrypted tables, point-in-time recovery | None locally. Encryption, TLS and backups are in the Terraform code |
+| Infrastructure as code | **Yes, with deployment steps** | Terraform, tested against a simulated AWS but never deployed |
 | Correct balance under concurrency | No protection | **Row lock, tested with parallel debits** |
 | Safe retries | No transaction ID | **Same ID, booked once** |
 | Player's app sends a bet twice | Two bets: the server creates a new bet ID each time | **One round: the app sends the same request ID** |
@@ -81,8 +81,8 @@ check there.
 |---|---|
 | Event bus, with a queue and DLQ for each consumer | Done for reporting, with a queue and an outbox. EventBridge follows with the second consumer |
 | Separate permissions for players and services | In the sample, only services may call the deduct operation. Ours needs the same split |
-| Encryption and point-in-time recovery | Switched on from day one |
-| Infrastructure as code | Every environment is built the same way |
+| Encryption and point-in-time recovery | In the Terraform code from day one |
+| Infrastructure as code | Done with Terraform, so every environment can be built the same way |
 | Suspending markets in near real time | A switch to stop new bets for a game or provider, while credits and rollbacks continue |
 
 **What we leave out:** money as a plain balance, and GraphQL between internal services. Our wallet has

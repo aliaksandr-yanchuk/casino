@@ -242,6 +242,7 @@ Known limitation: there is no authentication, so anyone can bet for any player.
 ## Further reading
 
 - [The wallet on AWS](docs/aws.md): design, failure cases, and what must change first
+- [Terraform code](infra/README.md) for that design. Tested against a simulated AWS, never deployed
 - [Comparison with the AWS sportsbook sample](docs/aws-sample-comparison.md), with a 10-minute talk outline
 
 ## Tracing and logs
