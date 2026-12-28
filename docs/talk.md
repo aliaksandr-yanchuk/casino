@@ -128,14 +128,23 @@ Run `pnpm chaos` and start talking at once. When things appear on the screen, on
 > 2. What if a cancellation arrives before its bet?
 > 3. How would we find out that a balance is wrong, and how quickly?
 
-Listen first. If it stays quiet, ask: "What was the last strange case you saw?" Write down the answers:
-they are a good list for your first weeks.
+Listen first. If it stays quiet, ask one of these:
+
+- "What was the last strange case you saw?"
+- "Which services share a database here, and is that on purpose?"
+
+Write down the answers: they are a good list for your first weeks.
 
 ## Questions you may get
 
 **Can this go to production?**
 No. It has no login and no HTTPS, and the balance check does not run on a schedule. It is a practice project.
 The list of what is missing is in [aws.md](aws.md#what-must-change-before-the-code-could-run-there).
+
+**Is this really microservices?**
+Yes, three small ones. Each has its own tables, and they talk over HTTP and events. They still share one
+database server and one login, to keep it simple. In production I would separate the wallet first, because it
+holds the money.
 
 **Why Postgres and not DynamoDB?**
 The ledger line, the balance and the round rules change together in one transaction, and that is simple in
