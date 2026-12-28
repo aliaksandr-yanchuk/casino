@@ -8,6 +8,18 @@ resource "aws_sns_topic_subscription" "alarms" {
   endpoint  = var.alarm_email
 }
 
+# The game server logs the age of its oldest open round every 30 seconds. This makes a metric of it.
+resource "aws_cloudwatch_log_metric_filter" "open_rounds" {
+  name           = "${var.name}-open-rounds"
+  log_group_name = aws_cloudwatch_log_group.service["game"].name
+  pattern        = "{ $.msg = \"open rounds\" }"
+  metric_transformation {
+    namespace = var.name
+    name      = "OldestOpenRoundSeconds"
+    value     = "$.oldestSeconds"
+  }
+}
+
 locals {
   alarms = merge(
     {
@@ -25,6 +37,14 @@ locals {
         why        = "Above 75% of the limit. At 100%, bets fail."
         namespace  = "AWS/RDS", metric = "DatabaseConnections", statistic = "Maximum", above = local.max_connections * 0.75
         dimensions = { DBInstanceIdentifier = aws_db_instance.main.identifier }
+      }
+    },
+    {
+      open-rounds = {
+        why        = "A bet has been open for over 2 minutes, or no game server reports. Recovery normally needs seconds."
+        namespace  = var.name, metric = "OldestOpenRoundSeconds", statistic = "Maximum", above = 120
+        dimensions = {}
+        missing    = "breaching" # no reports: no game server is working
       }
     },
     {
@@ -56,8 +76,8 @@ resource "aws_cloudwatch_metric_alarm" "main" {
   comparison_operator = "GreaterThanThreshold"
   threshold           = each.value.above
   period              = 60
-  evaluation_periods  = 1
-  treat_missing_data  = "notBreaching" # e.g. no 5xx at all is reported as no data
+  evaluation_periods  = try(each.value.missing, "") == "breaching" ? 2 : 1 # one late report is no reason for a mail
+  treat_missing_data  = try(each.value.missing, "notBreaching")            # e.g. no 5xx at all is reported as no data
   alarm_actions       = [aws_sns_topic.alarms.arn]
   ok_actions          = [aws_sns_topic.alarms.arn]
 }

@@ -113,8 +113,8 @@ because the load balancer checks `/health` and not `/ready`.
 1. **The game server could not find the wallet.** ECS Service Connect gives a service only the internal
    names that exist when it is deployed, and we created all services at once. All bets stayed open, no
    money moved, and after the fix recovery closed all 60 open rounds by itself. The Terraform code now
-   creates the wallet first. *No alarm fired:* the wallet had no errors, it just got no calls. The missing
-   alarm is "open rounds older than a few minutes" [below](#monitoring).
+   creates the wallet first. *No alarm fired:* the wallet had no errors, it just got no calls. We have
+   since added an alarm for bets that stay open for over 2 minutes. It has not run on AWS yet.
 2. **Half a CPU per container looks too small for a burst.** In the load run, 75 of the 170 slow calls came
    in the first two seconds after a fresh start. With a steady stream and nothing failing, p95 was mostly
    between 25 and 130 ms. The database was not the limit (CPU under 10%). We have not tested bigger containers.
@@ -125,8 +125,8 @@ has. No duplicate events occurred on AWS.
 ## What the Terraform code leaves out
 
 It is a first version for a test account, so it has less than the diagram above: no WAF, HTTPS, EventBridge
-or scheduled reconciliation, and one NAT gateway instead of one per zone. Its alarms cover dead letters, old
-unread events, server errors and database connections. [infra/README.md](../infra/README.md) lists what is
+or scheduled reconciliation, and one NAT gateway instead of one per zone. Its alarms cover bets that stay open,
+dead letters, old unread events, server errors and database connections. [infra/README.md](../infra/README.md) lists what is
 only acceptable in a sandbox.
 
 ## Monitoring
@@ -135,7 +135,7 @@ only acceptable in a sandbox.
 |---|---|
 | Any reconciliation mismatch | Money is wrong: someone looks at it now |
 | Wallet calls under 300 ms fall below 99.9% | Our service target |
-| Open rounds older than a few minutes | A credit or rollback is stuck |
+| Open rounds older than 2 minutes, or no reports of them (in the Terraform code) | A credit or rollback is stuck, or no game server works |
 | Age of the oldest unsent outbox row | The publisher has stopped |
 | Any message in a DLQ | A consumer cannot handle an event |
 | Database connections, and time waiting for locks | Early signs of overload |

@@ -5,7 +5,7 @@ import { buildApp as buildWallet } from '@casino/wallet/app';
 import { config as walletConfig } from '@casino/wallet/config';
 import { noFaults, type Faults } from '@casino/wallet/faults';
 import { buildApp } from './app.ts';
-import { recoverRounds } from './recovery.ts';
+import { recoverRounds, reportOpenRounds } from './recovery.ts';
 
 const pool = new pg.Pool({ connectionString: walletConfig.DATABASE_URL });
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -276,6 +276,29 @@ describe('recovery after a game server crash', () => {
     await env.recover();
     expect((await savedRound(env.playerId)).status).toBe('completed');
     expect(await entriesOfRound(roundId)).toEqual(['debit -100', 'credit 200']);
+  });
+
+  it('reports how long the oldest round has been open, whatever recovery already tried', async () => {
+    const report = async () => {
+      const info = vi.fn();
+      await reportOpenRounds(pool, { info });
+      expect(info).toHaveBeenCalledWith(expect.anything(), 'open rounds');
+      return info.mock.calls[0]![0];
+    };
+    const env = await start({ errorRate: 0.5, random: script([0.99, 0]) }); // the debit passes, the first credit gets a 500
+    await env.recover(); // finishes what other tests left open
+    expect(await report()).toEqual({ open: 0, oldestSeconds: 0 });
+
+    const { roundId } = await crashedRound(env, { status: 'crediting', win: 200 }, ['debit']);
+    await pool.query("UPDATE game.rounds SET created_at = now() - interval '5 minutes' WHERE round_id = $1", [roundId]);
+    await env.recover(); // fails, and renews updated_at
+    const { open, oldestSeconds } = await report();
+    expect(open).toBe(1);
+    expect(oldestSeconds).toBeGreaterThanOrEqual(300);
+    expect(oldestSeconds).toBeLessThan(310);
+
+    await env.recover();
+    expect(await report()).toEqual({ open: 0, oldestSeconds: 0 });
   });
 
   it('marks the round rejected when the player does not exist', async () => {

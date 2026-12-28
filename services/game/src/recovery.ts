@@ -1,5 +1,6 @@
 import { trace } from '@opentelemetry/api';
 import type { FastifyBaseLogger } from 'fastify';
+import type pg from 'pg';
 import { startLoop } from '@casino/shared';
 import { sendCredit, sendRollback, type Game, type RoundRow } from './rounds.ts';
 
@@ -7,6 +8,7 @@ import { sendCredit, sendRollback, type Game, type RoundRow } from './rounds.ts'
 // rounds are left alone. If one is slower, it is refunded: correct, but annoying for the player.
 const STALE_MS = 10_000;
 const INTERVAL_MS = 2000;
+const REPORT_INTERVAL_MS = 30_000;
 
 // Finishes rounds that a crashed (or stuck) game server left behind. Safe to run in every game
 // server at once. One wallet attempt per round: if it fails, the round is stale again later.
@@ -50,6 +52,21 @@ async function recoverRound(game: Game, log: FastifyBaseLogger, round: RoundRow)
 
 export function startRecovery(game: Game, log: FastifyBaseLogger): () => Promise<void> {
   return startLoop('recovery', INTERVAL_MS, log, () => recoverRounds(game, log));
+}
+
+// infra/alarms.tf reads this log line: it raises an alarm if a round stays open too long, or if the line
+// stops coming. The age counts from created_at, because every recovery attempt renews updated_at.
+export async function reportOpenRounds(pool: pg.Pool, log: Pick<FastifyBaseLogger, 'info'>): Promise<void> {
+  const { rows } = await pool.query<{ open: number; oldestSeconds: number }>(
+    `SELECT COUNT(*)::int AS open, COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)::int AS "oldestSeconds"
+       FROM game.rounds WHERE status IN ('debiting', 'crediting', 'rolling_back')`,
+  );
+  log.info(rows[0]!, 'open rounds');
+}
+
+// Not part of the recovery loop, so that it still reports when recovery hangs.
+export function startOpenRoundsReport(pool: pg.Pool, log: FastifyBaseLogger): () => Promise<void> {
+  return startLoop('open rounds report', REPORT_INTERVAL_MS, log, () => reportOpenRounds(pool, log));
 }
 
 const tracer = trace.getTracer('game');

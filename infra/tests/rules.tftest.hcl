@@ -147,6 +147,24 @@ run "a_database_failover_does_not_restart_the_services" {
   }
 }
 
+run "stuck_bets_raise_an_alarm" {
+  assert {
+    condition = (
+      strcontains(file("../services/game/src/recovery.ts"), "log.info(rows[0]!, '${regex("msg = \"([^\"]+)\"", aws_cloudwatch_log_metric_filter.open_rounds.pattern)[0]}');") &&
+      strcontains(file("../services/game/src/recovery.ts"), "AS \"${trimprefix(aws_cloudwatch_log_metric_filter.open_rounds.metric_transformation[0].value, "$.")}\"")
+    )
+    error_message = "The log line in recovery.ts and the filter in alarms.tf must match, or the alarm sees nothing."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.main["open-rounds"].metric_name == aws_cloudwatch_log_metric_filter.open_rounds.metric_transformation[0].name &&
+      aws_cloudwatch_metric_alarm.main["open-rounds"].namespace == aws_cloudwatch_log_metric_filter.open_rounds.metric_transformation[0].namespace &&
+      aws_cloudwatch_metric_alarm.main["open-rounds"].treat_missing_data == "breaching"
+    )
+    error_message = "The alarm must watch the filter's metric, and also fire when there are no reports."
+  }
+}
+
 run "queue_behaves_like_the_local_one" {
   assert {
     condition = (
