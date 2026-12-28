@@ -58,7 +58,7 @@ smaller database.
    aws service-quotas get-service-quota --service-code fargate --quota-code L-3032A538 \
      --query Quota.Value --profile casino
    aws rds describe-orderable-db-instance-options --engine postgres --db-instance-class db.t4g.small \
-     --query 'OrderableDBInstanceOptions[?MultiAZCapable && starts_with(EngineVersion, `18`)].EngineVersion' \
+     --query 'OrderableDBInstanceOptions[?MultiAZCapable && starts_with(EngineVersion, `"18"`)].EngineVersion' \
      --profile casino
    ```
 3. Create `infra/terraform.tfvars` (git ignores it):
