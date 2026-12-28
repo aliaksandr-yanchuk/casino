@@ -143,7 +143,7 @@ The list of what is missing is in [aws.md](aws.md#what-must-change-before-the-co
 
 **Is this really microservices?**
 Yes, three small ones. Each has its own tables, and they talk over HTTP and events. They still share one
-database server and one login, to keep it simple. In production I would separate the wallet first, because it
+database server, to keep it simple, but each has its own login and can't touch the tables of the others. In production I would separate the wallet first, because it
 holds the money.
 
 **Why Postgres and not DynamoDB?**

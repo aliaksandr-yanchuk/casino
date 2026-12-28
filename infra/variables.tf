@@ -32,6 +32,12 @@ variable "image_tag" {
   type        = string
 }
 
+variable "migrate_command" {
+  description = "Starts the migrate task. Only the tests change it: Terraform runs it even when AWS is simulated."
+  type        = string
+  default     = "sh run-migrate.sh"
+}
+
 variable "alarm_email" {
   description = "Receives the alarms. AWS first sends a mail to confirm the address."
   type        = string

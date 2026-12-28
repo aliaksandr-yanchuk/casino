@@ -1,6 +1,6 @@
 import { SQSClient } from '@aws-sdk/client-sqs';
 import pg from 'pg';
-import { dbLimits, migrate, startLoop } from '@casino/shared';
+import { dbLimits, startLoop } from '@casino/shared';
 import { shutdownTracing } from '@casino/shared/instrumentation';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
@@ -15,12 +15,6 @@ const faults = {
 };
 const app = buildApp(pool, config.LOG_LEVEL, faults);
 app.log.info({ faults }, 'fault injection settings');
-
-// Its own pool, without time limits: a migration may take long, or wait for another service's.
-const migrationPool = new pg.Pool({ connectionString: config.DATABASE_URL });
-const applied = await migrate(migrationPool, new URL('../migrations/', import.meta.url), 'schema_migrations');
-await migrationPool.end();
-app.log.info({ applied }, 'migrations done');
 
 // Region and credentials come from the environment. No SDK retries: the loop is the retry.
 const queue = { sqs: new SQSClient({ maxAttempts: 1 }), url: config.QUEUE_URL };

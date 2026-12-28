@@ -21,7 +21,8 @@ terraform test          # the rules in tests/rules.tftest.hcl, against a simulat
 | `network.tf` | VPC, subnets in two zones, and who may talk to whom |
 | `load_balancer.tf` | the only way in, for one address range |
 | `services.tf` | wallet, game and reporting on ECS Fargate |
-| `database.tf` | Postgres with a copy in a second zone, and its password |
+| `database.tf` | Postgres with a copy in a second zone, and a password for each login |
+| `migrate.tf` | creates the tables and logins, before the services start |
 | `queue.tf` | the event queue and its dead-letter queue |
 | `permissions.tf` | one role per service |
 | `alarms.tf` | alarms, sent by mail |
@@ -84,7 +85,8 @@ smaller database.
    done
    ```
 6. `terraform plan -out=casino.tfplan`, read it, then `terraform apply casino.tfplan`. It takes about
-   15 minutes, mostly for the database.
+   15 minutes, mostly for the database. Terraform also runs the `migrate` task, and starts the services only if
+   it succeeds. If not, its log is in `/casino/wallet`.
 7. Confirm the mail from AWS, or no alarm will reach you.
 8. Test it, from the project's folder. Both start a small container as a tunnel to the private database, to
    check the ledger afterwards, and stop it at the end:
@@ -98,14 +100,14 @@ smaller database.
 `pnpm chaos:aws` is gentler than `pnpm chaos` in three ways: ECS asks the containers to stop before it kills
 them, the wallet has no artificial faults, and SQS can't be frozen.
 
-If the services can't log in to the database after an apply that failed halfway, increase
+If nobody can log in to the database after an apply that failed halfway, increase
 `password_version` in `database.tf` and apply again.
 
 ## Only acceptable in a sandbox
 
 - **No authentication and no HTTPS.** Only `allowed_cidr` can reach the services, and the money is fake.
 - **One NAT gateway.** If its zone fails, the services can't reach SQS or start new tasks.
-- **One database user for all services**, who also owns the tables.
+- **One database server for all services.** Each has its own login and tables, but if it fails, all stop.
 - **`terraform destroy` really deletes the database**, without a final snapshot.
 - **The Terraform state is a local file.** A team needs it in S3.
 

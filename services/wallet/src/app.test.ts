@@ -4,7 +4,7 @@ import { buildApp } from './app.ts';
 import { config } from './config.ts';
 
 describe('wallet /health and /ready', () => {
-  const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+  const pool = new pg.Pool({ connectionString: process.env.WALLET_DATABASE_URL });
   const app = buildApp(pool, 'silent');
   afterAll(async () => {
     await app.close();

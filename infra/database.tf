@@ -5,27 +5,33 @@ locals {
 
 # The password never appears in the Terraform state: ephemeral values and write-only arguments (_wo) are
 # not saved. A new value is generated in every run, but only used when password_version changes.
-# To change the password, or if the services can't log in after a failed first apply: increase
-# password_version, apply, and restart the services.
+# To change the passwords, or if nobody can log in after a failed first apply: increase password_version
+# and apply.
 locals {
   password_version = 1
+  # The owner creates the tables. Each service has its own login, with the rights in
+  # services/migrate/permissions.sql.
+  logins = { owner = "wallet", wallet = "wallet_app", game = "game_app", reporting = "reporting_app" }
 }
 
 ephemeral "random_password" "database" {
-  length  = 40
-  special = false
+  for_each = local.logins
+  length   = 40
+  special  = false
 }
 
 resource "aws_secretsmanager_secret" "database" {
-  name_prefix = "${var.name}-database-password-"
+  for_each    = local.logins
+  name_prefix = "${var.name}-database-${each.key}-"
 
   # shortcut: `terraform destroy` deletes it at once. With real money, keep the default of 30 days.
   recovery_window_in_days = 0
 }
 
 resource "aws_secretsmanager_secret_version" "database" {
-  secret_id                = aws_secretsmanager_secret.database.id
-  secret_string_wo         = ephemeral.random_password.database.result
+  for_each                 = local.logins
+  secret_id                = aws_secretsmanager_secret.database[each.key].id
+  secret_string_wo         = ephemeral.random_password.database[each.key].result
   secret_string_wo_version = local.password_version
 
   # Creating the database takes long and may fail. Storing the password only afterwards keeps the two
@@ -69,8 +75,8 @@ resource "aws_db_instance" "main" {
   storage_encrypted = true
 
   db_name             = "wallet"
-  username            = "wallet"
-  password_wo         = ephemeral.random_password.database.result
+  username            = local.logins.owner
+  password_wo         = ephemeral.random_password.database["owner"].result
   password_wo_version = local.password_version
 
   # A synchronous copy in the second zone: a committed debit survives the loss of the first one.

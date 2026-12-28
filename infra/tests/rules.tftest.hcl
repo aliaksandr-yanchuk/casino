@@ -32,11 +32,30 @@ mock_provider "aws" {
   }
 }
 
+# The simulated secrets all get the same ARN, so give each its own.
+override_resource {
+  target = aws_secretsmanager_secret.database["owner"]
+  values = { arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:owner" }
+}
+override_resource {
+  target = aws_secretsmanager_secret.database["wallet"]
+  values = { arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:wallet" }
+}
+override_resource {
+  target = aws_secretsmanager_secret.database["game"]
+  values = { arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:game" }
+}
+override_resource {
+  target = aws_secretsmanager_secret.database["reporting"]
+  values = { arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:reporting" }
+}
+
 variables {
-  account_id   = "123456789012"
-  allowed_cidr = "203.0.113.7/32"
-  image_tag    = "test"
-  alarm_email  = "alarms@example.com"
+  account_id      = "123456789012"
+  migrate_command = "true" # does nothing. The real one would call AWS, even from a test
+  allowed_cidr    = "203.0.113.7/32"
+  image_tag       = "test"
+  alarm_email     = "alarms@example.com"
 }
 
 run "nothing_is_open_to_the_world" {
@@ -81,7 +100,7 @@ run "committed_money_survives" {
     error_message = "The database must refuse connections without TLS."
   }
   assert {
-    condition     = alltrue([for t in aws_ecs_task_definition.service : strcontains(t.container_definitions, "sslmode=verify-full")])
+    condition     = alltrue([for t in concat(values(aws_ecs_task_definition.service), [aws_ecs_task_definition.migrate]) : strcontains(t.container_definitions, "sslmode=verify-full")])
     error_message = "Every service must check the database's certificate."
   }
 }
@@ -125,6 +144,32 @@ run "only_the_tunnel_can_be_entered" {
   }
 }
 
+run "each_login_gets_only_its_own_password" {
+  assert {
+    condition = alltrue([
+      for name, t in aws_ecs_task_definition.service :
+      jsondecode(t.container_definitions)[0].secrets[*].valueFrom == ["arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:${name}"] &&
+      strcontains(t.container_definitions, "postgres://${name}_app@")
+    ])
+    error_message = "A service must use its own login, and get no other password. Only migrate gets the owner's."
+  }
+  assert {
+    condition = {
+      for s in jsondecode(aws_ecs_task_definition.migrate.container_definitions)[0].secrets : s.name => reverse(split(":", s.valueFrom))[0]
+      } == {
+      PGPASSWORD             = "owner"
+      WALLET_APP_PASSWORD    = "wallet"
+      GAME_APP_PASSWORD      = "game"
+      REPORTING_APP_PASSWORD = "reporting"
+    }
+    error_message = "migrate must give each login the password that its service gets."
+  }
+  assert {
+    condition     = alltrue([for login in setsubtract(values(local.logins), [local.logins.owner]) : strcontains(file("../services/migrate/permissions.sql"), "TO ${login};")])
+    error_message = "Every service login needs rights in permissions.sql."
+  }
+}
+
 run "no_password_and_no_faults_in_the_settings" {
   assert {
     condition = alltrue(flatten([
@@ -135,8 +180,8 @@ run "no_password_and_no_faults_in_the_settings" {
     error_message = "Passwords come from Secrets Manager, and fault injection stays off."
   }
   assert {
-    condition     = alltrue([for t in aws_ecs_task_definition.service : jsondecode(t.container_definitions)[0].secrets[0].name == "PGPASSWORD"])
-    error_message = "Every service gets the database password as a secret."
+    condition     = alltrue([for t in aws_ecs_task_definition.service : jsondecode(t.container_definitions)[0].secrets[*].name == ["PGPASSWORD"]])
+    error_message = "Every service gets one database password, as a secret."
   }
 }
 

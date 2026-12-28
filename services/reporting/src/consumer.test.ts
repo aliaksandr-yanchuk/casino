@@ -10,10 +10,9 @@ import pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, afterEach, expect, it } from 'vitest';
 import type { WalletEvent } from '@casino/shared';
-import { config } from './config.ts';
 import { consumeBatch, countEvent } from './consumer.ts';
 
-const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+const pool = new pg.Pool({ connectionString: process.env.REPORTING_DATABASE_URL });
 const sqs = new SQSClient({ endpoint: 'http://localhost:9324' });
 const log = pino({ level: 'silent' });
 const urls: string[] = [];

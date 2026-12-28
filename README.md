@@ -10,6 +10,8 @@ local SQS queue, and tracing:
   same transactionId and rolling back debits it could not confirm. Rounds are saved in Postgres, so
   a crash does not lose them.
 - `services/reporting`: counts bets, refunds and wins per player from the wallet's events.
+- `services/migrate`: runs once before the others, then ends. It creates the tables, and a database login with
+  few rights for each service.
 - `packages/shared`: Money helpers, zod schemas for the wallet API, database helpers, and the
   OpenTelemetry setup.
 
@@ -63,6 +65,7 @@ docker compose stop wallet game reporting    # free ports 3001 / 3002
 pnpm dev:wallet                    # restarts on save; traces still go to Jaeger on localhost
 pnpm dev:game
 pnpm dev:reporting
+docker compose up --build migrate  # after adding a migration
 ```
 
 ## Wallet API
@@ -179,6 +182,20 @@ docker compose exec postgres psql -U wallet -c \
 
 The local queue is ElasticMQ. It keeps messages in memory, so restarting its container loses the ones not
 read yet. Money entries from before the outbox was added have no events.
+
+## Who may do what in the database
+
+The services share one database, but each has its own login and can reach only its own tables. The rules are in
+[permissions.sql](services/migrate/permissions.sql):
+
+| Login | May | May not, for example |
+|---|---|---|
+| `wallet_app` | read and add ledger lines, change balances, mark events as sent | change or delete a ledger line |
+| `game_app` | read, add and update rounds | see the money tables |
+| `reporting_app` | read, add and update its totals | see the ledger or the rounds |
+| `wallet` (the owner) | everything. Used by `migrate` and the test scripts, never by a service | |
+
+No service can create or change tables. The tests use the same logins, so a missing right makes a test fail.
 
 ## Load, chaos and reconciliation
 

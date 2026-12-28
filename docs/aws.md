@@ -77,7 +77,7 @@ Found by reading our own code with AWS in mind.
 | 3 | No authentication: anyone who can reach the wallet can move money. The Terraform code therefore lets in only one address range | Signed requests per provider, HTTPS, WAF, rate limits |
 | 4 | `POST /deposit` is open, for test setup | Remove it. Deposits come from a payments service |
 | 5 | Fault injection is switched on by environment variables | Refuse to start if they are set in production |
-| 6 | The wallet runs migrations at startup, as the owner of the tables | A separate deploy step. The wallet's own database user gets no rights to update or delete ledger rows |
+| 6 | The services used to change their tables at startup, all with the owner's login. **Fixed:** `migrate` runs before them, and each service has its own login with [few rights](../README.md#who-may-do-what-in-the-database). The wallet can't change or delete ledger lines | Nothing more here. It has not run on AWS yet |
 | 7 | Pending credits and rollbacks used to live only in the game server's memory. **Fixed:** rounds are saved and recovered | Nothing more here. The player's app must keep its `requestId` until it has a result |
 | 8 | Reconciliation reports every open round and scans the full ledger | Ignore rounds younger than a few minutes, and check in time ranges |
 | 9 | The database connection used to be unencrypted. **Fixed for AWS:** the database refuses connections without TLS, and the services check its certificate | Nothing more here |
@@ -94,7 +94,8 @@ Found by reading our own code with AWS in mind.
 ## Results on AWS
 
 On 28 December 2026 we deployed the Terraform code to a test account in Tokyo, ran the same checks as
-locally, and deleted everything. Load came from one laptop: 20 players, 60 bets at a time.
+locally, and deleted everything. Load came from one laptop: 20 players, 60 bets at a time. The separate database logins came later and were
+not part of this test.
 
 | | `pnpm load:aws` | `pnpm chaos:aws` |
 |---|---|---|

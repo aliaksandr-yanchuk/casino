@@ -24,7 +24,7 @@ output "test_run" {
     security_group   = aws_security_group.services.id
     database_id      = aws_db_instance.main.identifier
     database_host    = aws_db_instance.main.address
-    password_secret  = aws_secretsmanager_secret.database.arn
+    password_secret  = aws_secretsmanager_secret.database["owner"].arn # sees all tables, to compare them
     dead_letters_url = aws_sqs_queue.dead_letters.url
     log_groups       = { for name, group in aws_cloudwatch_log_group.service : name => group.name }
   }

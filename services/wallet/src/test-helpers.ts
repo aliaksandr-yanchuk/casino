@@ -6,11 +6,13 @@ import { config } from './config.ts';
 
 // One pool + app per test file (Vitest loads this module separately for each file).
 // Each file calls afterAll(closeTestApp).
-export const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
-export const app = buildApp(pool, 'silent');
+export const pool = new pg.Pool({ connectionString: config.DATABASE_URL }); // the owner, for the tests themselves
+export const walletPool = new pg.Pool({ connectionString: process.env.WALLET_DATABASE_URL });
+export const app = buildApp(walletPool, 'silent');
 
 export async function closeTestApp() {
   await app.close();
+  await walletPool.end();
   await pool.end();
 }
 

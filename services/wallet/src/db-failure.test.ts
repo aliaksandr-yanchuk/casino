@@ -3,7 +3,6 @@ import pg from 'pg';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { dbLimits } from '@casino/shared';
 import { buildApp } from './app.ts';
-import { config } from './config.ts';
 import { closeTestApp, ledgerState, moneyBody, newFundedPlayer, newId, pool as otherPool } from './test-helpers.ts';
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -15,7 +14,7 @@ afterAll(closeTestApp);
 // A wallet whose database connections can be found by name, and cut or watched from outside.
 function start(options: pg.PoolConfig = {}) {
   const name = newId('db-failure');
-  const pool = new pg.Pool({ connectionString: config.DATABASE_URL, ...dbLimits, ...options, application_name: name });
+  const pool = new pg.Pool({ connectionString: process.env.WALLET_DATABASE_URL, ...dbLimits, ...options, application_name: name });
   const app = buildApp(pool, 'silent');
   cleanups.push(() => pool.end(), () => app.close());
   const post = (body: object) => app.inject({ method: 'POST', url: '/debit', payload: body });
@@ -50,7 +49,7 @@ const waitUntilStuck = (name: string) =>
 
 // Sits between the wallet and Postgres. When silent, connections stay open but nothing gets through.
 async function startProxy() {
-  const db = new URL(config.DATABASE_URL);
+  const db = new URL(process.env.WALLET_DATABASE_URL!);
   const viaProxy = new URL(db);
   const proxy = { silent: false, url: '' };
   const server = net.createServer((client) => {

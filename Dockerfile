@@ -8,6 +8,7 @@ COPY packages/shared/package.json packages/shared/
 COPY services/wallet/package.json services/wallet/
 COPY services/game/package.json services/game/
 COPY services/reporting/package.json services/reporting/
+COPY services/migrate/package.json services/migrate/
 RUN pnpm install --frozen-lockfile --prod
 
 # Amazon's certificates, to check that the database on AWS is the real one. Not used locally.

@@ -3,7 +3,7 @@ import { CreateQueueCommand, DeleteQueueCommand, ReceiveMessageCommand, type Sen
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { WalletEvent } from '@casino/shared';
 import { publishBatch, reportUnsentEvents, type Queue } from './publisher.ts';
-import { app, closeTestApp, expectError, moneyBody, newFundedPlayer, newId, pool, post, rollbackBody } from './test-helpers.ts';
+import { app, closeTestApp, expectError, moneyBody, newFundedPlayer, newId, post, rollbackBody, walletPool } from './test-helpers.ts';
 
 const sqs = new SQSClient({ endpoint: 'http://localhost:9324' });
 const queue: Queue = { sqs, url: '' };
@@ -17,7 +17,7 @@ afterAll(async () => {
 
 // The outbox is shared with the test files running in parallel, so send everything there is...
 async function publishAll(to: Queue = queue) {
-  while (await publishBatch(pool, to, app.log));
+  while (await publishBatch(walletPool, to, app.log));
 }
 // ...and look only at the events of one player.
 const receivedFor = async (playerId: string) => (await receivedAll()).filter((e) => e.playerId === playerId);
@@ -30,7 +30,7 @@ async function receivedAll(): Promise<WalletEvent[]> {
   }
 }
 async function unsent(playerId: string) {
-  const { rowCount } = await pool.query(
+  const { rowCount } = await walletPool.query(
     'SELECT 1 FROM outbox o JOIN ledger_entries e ON e.id = o.entry_id WHERE sent_at IS NULL AND player_id = $1',
     [playerId],
   );
@@ -76,7 +76,7 @@ it('crash after sending, before marking: the same events are sent again', async 
     sentBeforeCrash.push(...command.input.Entries!.map((e) => JSON.parse(e.MessageBody!).transactionId));
     throw new Error('crash');
   };
-  await expect(publishBatch(pool, { url: queue.url, sqs: { send } as never }, app.log)).rejects.toThrow('crash');
+  await expect(publishBatch(walletPool, { url: queue.url, sqs: { send } as never }, app.log)).rejects.toThrow('crash');
   await publishAll();
 
   const received = (await receivedAll()).map((e) => e.transactionId);
@@ -87,7 +87,7 @@ it('crash after sending, before marking: the same events are sent again', async 
 it('bets work while the queue is down, and their events are sent later', async () => {
   const playerId = await newFundedPlayer(1000);
   const down: Queue = { url: 'http://127.0.0.1:1/q', sqs: new SQSClient({ maxAttempts: 1 }) };
-  await expect(publishBatch(pool, down, app.log)).rejects.toThrow();
+  await expect(publishBatch(walletPool, down, app.log)).rejects.toThrow();
   expect((await post('/debit', moneyBody(playerId, 100))).statusCode).toBe(200);
   expect(await unsent(playerId)).toBe(2);
 
@@ -98,13 +98,13 @@ it('bets work while the queue is down, and their events are sent later', async (
 it('marks only the events that SQS accepted', async () => {
   const playerId = await newFundedPlayer(1000);
   const refuseAll = { send: async () => ({ Successful: [], Failed: [{ Id: '1', Code: 'busy', SenderFault: false }] }) };
-  expect(await publishBatch(pool, { url: queue.url, sqs: refuseAll as never }, app.log)).toBe(false);
+  expect(await publishBatch(walletPool, { url: queue.url, sqs: refuseAll as never }, app.log)).toBe(false);
   expect(await unsent(playerId)).toBe(1);
 });
 
 it('reports how long the oldest event has been waiting', async () => {
   const playerId = await newFundedPlayer(1000);
-  const client = await pool.connect();
+  const client = await walletPool.connect();
   const report = async () => {
     const info = vi.fn();
     await reportUnsentEvents(client, { info });
@@ -132,7 +132,7 @@ it('reports how long the oldest event has been waiting', async () => {
 
 it('reports 0 when nothing is waiting', async () => {
   const info = vi.fn();
-  const client = await pool.connect();
+  const client = await walletPool.connect();
   try {
     await client.query('BEGIN');
     // Empty, and hides the real one, which other tests fill at the same time.

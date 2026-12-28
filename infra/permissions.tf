@@ -9,7 +9,7 @@ locals {
   })
 }
 
-# Used by ECS itself to start a task: pull the image, write logs, read the password.
+# Used by ECS itself to start a task: pull the image, write logs, read the passwords that the task gets.
 resource "aws_iam_role" "execution" {
   name               = "${var.name}-execution"
   assume_role_policy = local.ecs_may_use_role
@@ -28,7 +28,7 @@ resource "aws_iam_role_policy" "execution_reads_password" {
     Statement = [{
       Effect   = "Allow"
       Action   = "secretsmanager:GetSecretValue"
-      Resource = aws_secretsmanager_secret.database.arn
+      Resource = [for name in keys(local.logins) : aws_secretsmanager_secret.database[name].arn]
     }]
   })
 }

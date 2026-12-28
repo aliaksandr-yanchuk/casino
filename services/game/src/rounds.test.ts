@@ -2,12 +2,11 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp as buildWallet } from '@casino/wallet/app';
-import { config as walletConfig } from '@casino/wallet/config';
 import { noFaults, type Faults } from '@casino/wallet/faults';
 import { buildApp } from './app.ts';
 import { recoverRounds, reportOpenRounds } from './recovery.ts';
 
-const pool = new pg.Pool({ connectionString: walletConfig.DATABASE_URL });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL }); // the owner, for the tests themselves
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
@@ -19,8 +18,9 @@ const GAME_TIMEOUT_MS = 200;
 // A real wallet on a random port with the given faults, and a game server that calls it over HTTP.
 // `beforeAnswer` runs once per path, after the wallet has committed but before the game gets the answer.
 async function start(faults: Partial<Faults> = {}, beforeAnswer: Record<string, () => Promise<void>> = {}) {
-  const appPool = new pg.Pool({ connectionString: walletConfig.DATABASE_URL });
-  const wallet = buildWallet(appPool, 'silent', { ...noFaults, ...faults });
+  const walletPool = new pg.Pool({ connectionString: process.env.WALLET_DATABASE_URL });
+  const gamePool = new pg.Pool({ connectionString: process.env.GAME_DATABASE_URL });
+  const wallet = buildWallet(walletPool, 'silent', { ...noFaults, ...faults });
   // Every answer the wallet produced, including ones the game never received.
   const responses: Array<{ url: string; status: number; body: string }> = [];
   wallet.addHook('onSend', async (req, reply, payload) => {
@@ -32,8 +32,8 @@ async function start(faults: Partial<Faults> = {}, beforeAnswer: Record<string, 
   });
   const url = await wallet.listen({ port: 0, host: '127.0.0.1' });
   const options = { url, timeoutMs: GAME_TIMEOUT_MS, retryBaseMs: 5 };
-  const game = buildApp(appPool, 'silent', options);
-  cleanups.push(() => appPool.end(), () => wallet.close(), () => game.close());
+  const game = buildApp(gamePool, 'silent', options);
+  cleanups.push(() => walletPool.end(), () => gamePool.end(), () => wallet.close(), () => game.close());
 
   const playerId = `player-${randomUUID()}`;
   const dep = await wallet.inject({
@@ -56,8 +56,8 @@ async function start(faults: Partial<Faults> = {}, beforeAnswer: Record<string, 
     return res.json();
   };
   // Treats every unfinished round as stale. Only this file plays rounds in the test database.
-  const recover = () => recoverRounds({ pool: appPool, wallet: options }, game.log, 0);
-  return { playerId, play, tap, responses, wallet, recover };
+  const recover = () => recoverRounds({ pool: gamePool, wallet: options }, game.log, 0);
+  return { playerId, play, tap, responses, wallet, recover, gamePool };
 }
 
 // Scripted "random" for the wallet's faults: returns `values` in order, then `then` forever.
@@ -279,13 +279,13 @@ describe('recovery after a game server crash', () => {
   });
 
   it('reports how long the oldest round has been open, whatever recovery already tried', async () => {
+    const env = await start({ errorRate: 0.5, random: script([0.99, 0]) }); // the debit passes, the first credit gets a 500
     const report = async () => {
       const info = vi.fn();
-      await reportOpenRounds(pool, { info });
+      await reportOpenRounds(env.gamePool, { info });
       expect(info).toHaveBeenCalledWith(expect.anything(), 'open rounds');
       return info.mock.calls[0]![0];
     };
-    const env = await start({ errorRate: 0.5, random: script([0.99, 0]) }); // the debit passes, the first credit gets a 500
     await env.recover(); // finishes what other tests left open
     expect(await report()).toEqual({ open: 0, oldestSeconds: 0 });
 

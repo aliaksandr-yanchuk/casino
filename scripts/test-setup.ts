@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { migrate } from '../packages/shared/src/index.ts';
+import { prepareDatabase } from '../services/migrate/src/prepare.ts';
 
 // Vitest global setup: start with an empty test database, so that rounds left unfinished by an
 // earlier failed run can't disturb the recovery tests.
@@ -14,9 +14,7 @@ export async function setup() {
 
   const pool = new pg.Pool({ connectionString: url.href });
   try {
-    await migrate(pool, new URL('../services/wallet/migrations/', import.meta.url), 'schema_migrations');
-    await migrate(pool, new URL('../services/game/migrations/', import.meta.url), 'game_migrations');
-    await migrate(pool, new URL('../services/reporting/migrations/', import.meta.url), 'reporting_migrations');
+    await prepareDatabase(pool, { wallet_app: 'wallet_app', game_app: 'game_app', reporting_app: 'reporting_app' });
   } finally {
     await pool.end();
   }

@@ -1,9 +1,10 @@
 locals {
   http_ports = { wallet = 3001, game = 3002 }
 
-  # shortcut: all services share one database user, who also owns the tables. Production needs a user
-  # per service, and one without the right to change the ledger's triggers.
-  database_url = "postgres://${aws_db_instance.main.username}@${aws_db_instance.main.address}:5432/${aws_db_instance.main.db_name}?sslmode=verify-full&sslrootcert=/app/rds-ca.pem"
+  database_urls = {
+    for name, login in local.logins : name =>
+    "postgres://${login}@${aws_db_instance.main.address}:5432/${aws_db_instance.main.db_name}?sslmode=verify-full&sslrootcert=/app/rds-ca.pem"
+  }
 
   # No FAULT_* variables, so fault injection is off.
   services = {
@@ -79,13 +80,13 @@ resource "aws_ecs_task_definition" "service" {
     ]
     environment = [
       for name, value in merge(each.value.environment, {
-        DATABASE_URL      = local.database_url
+        DATABASE_URL      = local.database_urls[each.key]
         AWS_REGION        = var.region
         OTEL_SDK_DISABLED = "true" # no trace collector on AWS yet
       }) : { name = name, value = value }
     ]
     # pg takes the password from here, because DATABASE_URL has none.
-    secrets = [{ name = "PGPASSWORD", valueFrom = aws_secretsmanager_secret.database.arn }]
+    secrets = [{ name = "PGPASSWORD", valueFrom = aws_secretsmanager_secret.database[each.key].arn }]
 
     logConfiguration = {
       logDriver = "awslogs"
@@ -140,13 +141,8 @@ resource "aws_ecs_service" "wallet" {
     }
   }
 
-  # The secret must have a value, and the load balancer must listen, before the first task starts.
-  depends_on = [
-    aws_secretsmanager_secret_version.database,
-    aws_lb_listener.service,
-    aws_iam_role_policy_attachment.execution,
-    aws_iam_role_policy.execution_reads_password,
-  ]
+  # The tables and logins must exist, and the load balancer must listen, before the first task starts.
+  depends_on = [terraform_data.migrate, aws_lb_listener.service]
 }
 
 resource "aws_ecs_service" "other" {

@@ -25,10 +25,22 @@ services:
     ports: ["9324:9324"]
     volumes: ["./queue/elasticmq.conf:/opt/elasticmq.conf:ro"]
 
+  # Runs before the services, then ends: creates the tables, and a login with few rights for each service.
+  migrate:
+    build: { context: ., args: { SERVICE: migrate } }
+    command: ["node", "src/main.ts"]
+    environment:
+      DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet # the owner
+      WALLET_APP_PASSWORD: wallet_app
+      GAME_APP_PASSWORD: game_app
+      REPORTING_APP_PASSWORD: reporting_app
+    depends_on:
+      postgres: { condition: service_healthy }
+
   wallet:
     build: { context: ., args: { SERVICE: wallet } }
     environment:
-      DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet
+      DATABASE_URL: postgres://wallet_app:wallet_app@postgres:5432/wallet
       OTEL_SERVICE_NAME: wallet
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       <<: &queue-env
@@ -43,28 +55,28 @@ services:
       FAULT_LOST_RESPONSE_RATE: ${FAULT_LOST_RESPONSE_RATE:-0}
     ports: ["3001:3001"]
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       jaeger: { condition: service_started }
 
   game:
     build: { context: ., args: { SERVICE: game } }
     environment:
       WALLET_URL: http://wallet:3001
-      DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet
+      DATABASE_URL: postgres://game_app:game_app@postgres:5432/wallet
       OTEL_SERVICE_NAME: game
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports: ["3002:3002"]
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       wallet: { condition: service_started }
 
   reporting:
     build: { context: ., args: { SERVICE: reporting } }
     environment:
       <<: *queue-env
-      DATABASE_URL: postgres://wallet:wallet@postgres:5432/wallet
+      DATABASE_URL: postgres://reporting_app:reporting_app@postgres:5432/wallet
       OTEL_SERVICE_NAME: reporting
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       queue: { condition: service_started }
