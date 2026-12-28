@@ -1,7 +1,8 @@
 # The wallet on AWS: design
 
 How the wallet sandbox could run on AWS, why each part was chosen, and what happens when parts fail.
-The Terraform code is in [infra/](../infra/README.md). Nothing has been deployed yet.
+The Terraform code is in [infra/](../infra/README.md). It ran on AWS once, for a
+test: see [the results](#results-on-aws).
 
 **In short:** keep the money path simple and synchronous (containers and Postgres). Use events only
 for work that happens after the money has moved.
@@ -60,7 +61,7 @@ scale or be deployed on its own.
 | Failure | Effect | Why the money stays correct |
 |---|---|---|
 | A wallet task dies | Its open requests fail, and the caller retries on another task | Same transactionId: booked once or replayed |
-| Database failover (plan for one to two minutes) | New bets fail, and credits and rollbacks keep retrying | A Multi-AZ standby is synchronous, so committed entries survive |
+| Database failover (15 seconds in our test; plan for one to two minutes) | New bets fail, and credits and rollbacks keep retrying | A Multi-AZ standby is synchronous, so committed entries survive |
 | The response is lost after commit | The caller sees a timeout and retries | The wallet returns the stored result |
 | EventBridge or a consumer is down | Bonuses and reports are late, bets are not affected | Unsent rows wait in the outbox, and messages wait in the queue |
 | The game server dies during a round | The player gets no answer. The round is finished seconds later, and asking again returns its result | Each step is saved first, and recovery repeats it with the same transactionId |
@@ -71,7 +72,7 @@ Found by reading our own code with AWS in mind.
 
 | # | Today | Needed |
 |---|---|---|
-| 1 | A lost database connection used to crash the wallet, and a silent one blocked requests forever. **Fixed:** time limits, and a connection is closed after a timeout. `pnpm chaos` kills and freezes Postgres | Nothing more here. Check the limits against a real failover |
+| 1 | A lost database connection used to crash the wallet, and a silent one blocked requests forever. **Fixed:** time limits, and a connection is closed after a timeout. `pnpm chaos` kills and freezes Postgres | Nothing more here. Confirmed with a real failover |
 | 2 | `/health` used to fail when the database was down, which would make ECS replace every task during a failover. **Fixed:** `/health` means alive, `/ready` also checks the database | Use `/health` for the load balancer, and `/ready` for alarms |
 | 3 | No authentication: anyone who can reach the wallet can move money. The Terraform code therefore lets in only one address range | Signed requests per provider, HTTPS, WAF, rate limits |
 | 4 | `POST /deposit` is open, for test setup | Remove it. Deposits come from a payments service |
@@ -89,6 +90,37 @@ Found by reading our own code with AWS in mind.
 - **Shutdown time.** ECS sends SIGTERM, waits 30 seconds by default, then kills the task. Our
   services finish open requests on SIGTERM. A credit still retrying after 30 seconds is cut off, and
   recovery in another game server task finishes it.
+
+## Results on AWS
+
+On 28 December 2026 we deployed the Terraform code to a test account in Tokyo, ran the same checks as
+locally, and deleted everything. Load came from one laptop: 20 players, 60 bets at a time.
+
+| | `pnpm load:aws` | `pnpm chaos:aws` |
+|---|---|---|
+| What happens | 2,000 bets as fast as possible | A steady stream of bets, while we stop both wallets, force a database failover, then stop both game servers and reporting |
+| Bets → rounds | 2,000 → 2,000 | 6,544 → 6,544 |
+| Wallet calls answered in under 300 ms (target 99.9%) | 95.75%, **missed** | 97.59%, **missed** |
+| p95 latency of wallet calls | 293 ms | 118 ms |
+| Taps that had to ask again | 0 | 122 |
+| **Mismatches** | **0** | **0** |
+
+**The failover:** the wallet had no database for up to 15 seconds. ECS replaced no services in that time,
+because the load balancer checks `/health` and not `/ready`.
+
+**Two things only the real AWS showed:**
+
+1. **The game server could not find the wallet.** ECS Service Connect gives a service only the internal
+   names that exist when it is deployed, and we created all services at once. All bets stayed open, no
+   money moved, and after the fix recovery closed all 60 open rounds by itself. The Terraform code now
+   creates the wallet first. *No alarm fired:* the wallet had no errors, it just got no calls. The missing
+   alarm is "open rounds older than a few minutes" [below](#monitoring).
+2. **Half a CPU per container looks too small for a burst.** In the load run, 75 of the 170 slow calls came
+   in the first two seconds after a fresh start. With a steady stream and nothing failing, p95 was mostly
+   between 25 and 130 ms. The database was not the limit (CPU under 10%). We have not tested bigger containers.
+
+**Not tested:** SIGKILL (ECS asks first), injected faults and a frozen queue, which only the local chaos run
+has. No duplicate events occurred on AWS.
 
 ## What the Terraform code leaves out
 
@@ -115,9 +147,8 @@ collector, without changing the services' own code.
 
 1. ~~Fix items 1 and 2.~~ Done.
 2. ~~Add the outbox, publisher and one example consumer locally.~~ Done.
-3. ~~Write the infrastructure as code.~~ Done with Terraform, not deployed.
-4. Deploy to a test account and repeat the chaos run with a real RDS failover.
-   Prepared: [the steps](../infra/README.md#deploy-not-tried-yet) and `pnpm chaos:aws`, rehearsed only against a stand-in for AWS.
+3. ~~Write the infrastructure as code.~~ Done with Terraform.
+4. ~~Deploy to a test account and repeat the chaos run with a real RDS failover.~~ Done, see [the results](#results-on-aws).
 
 ## Open questions
 

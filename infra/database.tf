@@ -43,8 +43,9 @@ resource "aws_db_parameter_group" "main" {
   family      = "postgres18"
 
   parameter {
-    name  = "rds.force_ssl"
-    value = "1"
+    name         = "rds.force_ssl"
+    value        = "1"
+    apply_method = "pending-reboot" # what AWS reports for it, or every plan would show a change
   }
   parameter {
     name         = "max_connections"

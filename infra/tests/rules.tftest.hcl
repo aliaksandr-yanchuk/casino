@@ -58,7 +58,7 @@ run "nothing_is_open_to_the_world" {
     error_message = "Services and database accept traffic only from other security groups, never from addresses."
   }
   assert {
-    condition     = alltrue([for service in aws_ecs_service.service : service.network_configuration[0].assign_public_ip != true])
+    condition     = alltrue([for service in concat([aws_ecs_service.wallet], values(aws_ecs_service.other)) : service.network_configuration[0].assign_public_ip != true])
     error_message = "Services must not have public addresses."
   }
 }
@@ -112,7 +112,7 @@ run "each_service_has_only_its_own_permissions" {
 
 run "only_the_tunnel_can_be_entered" {
   assert {
-    condition     = alltrue([for service in aws_ecs_service.service : service.enable_execute_command != true])
+    condition     = alltrue([for service in concat([aws_ecs_service.wallet], values(aws_ecs_service.other)) : service.enable_execute_command != true])
     error_message = "Nobody may open a session in a running service."
   }
   assert {

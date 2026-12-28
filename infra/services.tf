@@ -98,15 +98,65 @@ resource "aws_ecs_task_definition" "service" {
   }])
 }
 
-resource "aws_ecs_service" "service" {
-  for_each        = local.services
+# The wallet comes first: a service only learns the internal names that exist when it is deployed. If the
+# game server were created at the same time, it might never find the wallet.
+resource "aws_ecs_service" "wallet" {
+  name            = "wallet"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.service["wallet"].arn
+  launch_type     = "FARGATE"
+  desired_count   = local.services.wallet.tasks
+
+  # New tasks start before old ones stop, so a deploy briefly doubles the database connections.
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets         = aws_subnet.private[*].id
+    security_groups = [aws_security_group.services.id]
+  }
+
+  health_check_grace_period_seconds = 60
+  load_balancer {
+    target_group_arn = aws_lb_target_group.service["wallet"].arn
+    container_name   = "wallet"
+    container_port   = local.http_ports.wallet
+  }
+
+  service_connect_configuration {
+    enabled   = true
+    namespace = aws_service_discovery_http_namespace.main.arn
+    service {
+      port_name      = "wallet"
+      discovery_name = "wallet"
+      client_alias {
+        dns_name = "wallet"
+        port     = local.http_ports.wallet
+      }
+    }
+  }
+
+  # The secret must have a value, and the load balancer must listen, before the first task starts.
+  depends_on = [
+    aws_secretsmanager_secret_version.database,
+    aws_lb_listener.service,
+    aws_iam_role_policy_attachment.execution,
+    aws_iam_role_policy.execution_reads_password,
+  ]
+}
+
+resource "aws_ecs_service" "other" {
+  for_each        = { for name, service in local.services : name => service if name != "wallet" }
   name            = each.key
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.service[each.key].arn
   launch_type     = "FARGATE"
   desired_count   = each.value.tasks
 
-  # New tasks start before old ones stop, so a deploy briefly doubles the database connections.
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
   deployment_circuit_breaker {
@@ -129,28 +179,11 @@ resource "aws_ecs_service" "service" {
     }
   }
 
-  # Everyone in the namespace can call the wallet; only the wallet offers itself.
+  # Lets the game server call the wallet by name.
   service_connect_configuration {
     enabled   = true
     namespace = aws_service_discovery_http_namespace.main.arn
-    dynamic "service" {
-      for_each = each.key == "wallet" ? [local.http_ports.wallet] : []
-      content {
-        port_name      = "wallet"
-        discovery_name = "wallet"
-        client_alias {
-          dns_name = "wallet"
-          port     = service.value
-        }
-      }
-    }
   }
 
-  # The secret must have a value, and the load balancer must listen, before the first task starts.
-  depends_on = [
-    aws_secretsmanager_secret_version.database,
-    aws_lb_listener.service,
-    aws_iam_role_policy_attachment.execution,
-    aws_iam_role_policy.execution_reads_password,
-  ]
+  depends_on = [aws_ecs_service.wallet]
 }

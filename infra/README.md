@@ -1,8 +1,7 @@
 # AWS infrastructure
 
 Terraform code for running the sandbox on AWS, following [the design](../docs/aws.md).
-**It has never been deployed.** The tests show that it is consistent and follows our rules, not that AWS
-accepts it.
+It was deployed once to a test account, tested and deleted: see [the results](../docs/aws.md#results-on-aws).
 
 ## Check it
 
@@ -35,7 +34,7 @@ you ──> load balancer ──> wallet (2) ──┬──> Postgres (Multi-AZ
                             └─> wallet │      wallet ──> SQS ──> reporting (1) ──> Postgres
 ```
 
-## Deploy (not tried yet)
+## Deploy
 
 About $0.34 per hour in Tokyo (list prices of December 2026, without tax), or $8 for a forgotten day, mostly
 for the containers, the database and the NAT gateway. Destroy it when you are done.
@@ -68,7 +67,8 @@ smaller database.
    image_tag    = "<git commit>"
    alarm_email  = "<your address>"
    ```
-4. Create only the image repositories, because the services can't start without images:
+4. Create only the image repositories (and the queues, which Terraform includes), because the services
+   can't start without images:
    ```sh
    terraform init
    terraform apply -target=aws_ecr_repository.service
@@ -83,7 +83,8 @@ smaller database.
      docker push $registry/casino/$service:<image_tag>
    done
    ```
-6. `terraform plan -out=casino.tfplan`, read it, then `terraform apply casino.tfplan`.
+6. `terraform plan -out=casino.tfplan`, read it, then `terraform apply casino.tfplan`. It takes about
+   15 minutes, mostly for the database.
 7. Confirm the mail from AWS, or no alarm will reach you.
 8. Test it, from the project's folder. Both start a small container as a tunnel to the private database, to
    check the ledger afterwards, and stop it at the end:

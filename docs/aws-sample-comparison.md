@@ -21,14 +21,14 @@ below are lessons, not criticism.
 | Scaling with spiky traffic | **Strong:** serverless, scales on demand | Not addressed |
 | Login and permissions | **Strong:** Cognito for players, IAM for services | No login. One minimal IAM role per service in the Terraform code |
 | Encryption and backups | **Strong:** encrypted tables, point-in-time recovery | None locally. Encryption, TLS and backups are in the Terraform code |
-| Infrastructure as code | **Yes, with deployment steps** | Terraform, tested against a simulated AWS but never deployed |
+| Infrastructure as code | **Yes, with deployment steps** | Terraform, deployed once to a test account |
 | Correct balance under concurrency | No protection | **Row lock, tested with parallel debits** |
 | Safe retries | No transaction ID | **Same ID, booked once** |
 | Player's app sends a bet twice | Two bets: the server creates a new bet ID each time | **One round: the app sends the same request ID** |
 | Money history | Current balance only | **Append-only ledger** |
 | Crash in the middle of a bet | The bet or the payout can be lost | **Steps are saved first, and recovery finishes the round** |
 | Undoing a failed bet | None | **Rollback, even if it arrives before the debit** |
-| Proof | Unit tests | **Chaos run and reconciliation: 0 mismatches** |
+| Proof | Unit tests | **Chaos run and reconciliation, locally and on AWS: 0 mismatches** |
 
 So "our solution is safer" is true for **money correctness**. It is not true for **access control**,
 where the sample is well ahead.
@@ -90,9 +90,8 @@ a handful of fixed operations, so plain HTTP is enough.
 
 ## What our sandbox does not prove
 
-- It has never run on AWS or under production traffic. The numbers come from one laptop.
-- The chaos run kills every service, and freezes Postgres and the queue. The queue is a local stand-in for SQS. Postgres restarts in place, which is simpler than a
-  real failover to a standby.
+- It has never run under production traffic. It ran [on AWS for one test](aws.md#results-on-aws), with load from
+  one laptop. No money was wrong, but it missed our speed target.
 - It has no authentication, real payments, or regulatory features such as player limits.
 
 The full list of changes needed is in [the AWS design](aws.md#what-must-change-before-the-code-could-run-there).
@@ -103,6 +102,8 @@ The full list of changes needed is in [the AWS design](aws.md#what-must-change-b
 2. **The rules (2 min).** Same ID on every retry, a ledger that is never edited, one lock per player.
 3. **Demo (3 min).** Run `pnpm chaos`: the wallet, Postgres and the game server are killed in
    turn, Postgres and the queue are also frozen, and reconciliation shows 0 mismatches. It takes about 90 seconds, so talk while it runs.
+   Then: the same test on AWS, with a real database failover, also had 0 mismatches. It found a mistake in
+   our setup that no local test could show.
 4. **The comparison (2 min).** Lesson 1, with the 100 and 80 example. Then what the sample does better.
 5. **Discussion (2 min).** Questions for the team:
    - What happens in our wallet if a provider sends the same debit twice?
