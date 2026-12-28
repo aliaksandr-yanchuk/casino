@@ -96,16 +96,6 @@ a handful of fixed operations, so plain HTTP is enough.
 
 The full list of changes needed is in [the AWS design](aws.md#what-must-change-before-the-code-could-run-there).
 
-## Presenting this in 10 minutes
+## Presenting this
 
-1. **The problem (1 min).** A bet times out. Did the money move? Nobody knows.
-2. **The rules (2 min).** Same ID on every retry, a ledger that is never edited, one lock per player.
-3. **Demo (3 min).** Run `pnpm chaos`: the wallet, Postgres and the game server are killed in
-   turn, Postgres and the queue are also frozen, and reconciliation shows 0 mismatches. It takes about 90 seconds, so talk while it runs.
-   Then: the same test on AWS, with a real database failover, also had 0 mismatches. It found a mistake in
-   our setup that no local test could show.
-4. **The comparison (2 min).** Lesson 1, with the 100 and 80 example. Then what the sample does better.
-5. **Discussion (2 min).** Questions for the team:
-   - What happens in our wallet if a provider sends the same debit twice?
-   - What if a rollback arrives before its debit?
-   - How would we find out that a balance is wrong, and how quickly?
+The [speaker notes](talk.md) turn this comparison, the demo and the AWS results into a 10-minute talk.
