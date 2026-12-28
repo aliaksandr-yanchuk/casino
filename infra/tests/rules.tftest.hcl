@@ -212,12 +212,13 @@ run "whatever_waits_too_long_raises_an_alarm" {
   assert {
     condition = alltrue([
       for name, filter in aws_cloudwatch_log_metric_filter.waiting : (
-        aws_cloudwatch_metric_alarm.main[name].metric_name == filter.metric_transformation[0].name &&
-        aws_cloudwatch_metric_alarm.main[name].namespace == filter.metric_transformation[0].namespace &&
-        aws_cloudwatch_metric_alarm.main[name].treat_missing_data == "breaching"
+        one([for q in aws_cloudwatch_metric_alarm.waiting[name].metric_query : q.metric[0].metric_name if q.id == "oldest"]) == filter.metric_transformation[0].name &&
+        one([for q in aws_cloudwatch_metric_alarm.waiting[name].metric_query : q.metric[0].namespace if q.id == "oldest"]) == filter.metric_transformation[0].namespace &&
+        tonumber(regex("^FILL\\(oldest, (\\d+)\\)$", one([for q in aws_cloudwatch_metric_alarm.waiting[name].metric_query : q.expression if q.return_data == true]))[0]) > aws_cloudwatch_metric_alarm.waiting[name].threshold &&
+        aws_cloudwatch_metric_alarm.waiting[name].treat_missing_data == "breaching"
       )
     ])
-    error_message = "Each alarm must watch its filter's metric, and also fire when there are no reports."
+    error_message = "Each alarm must watch its filter's metric, and fire quickly when there are no reports."
   }
 }
 

@@ -57,14 +57,6 @@ locals {
       }
     },
     {
-      for name, waiting in local.waiting : name => {
-        why        = waiting.why
-        namespace  = var.name, metric = "${name}-oldest-seconds", statistic = "Maximum", above = 120
-        dimensions = {}
-        missing    = "breaching" # no reports: the service is not working
-      }
-    },
-    {
       # The game server calls the wallet directly, so the load balancer doesn't see those errors.
       wallet-errors-for-game = {
         why        = "The wallet answers the game server with server errors."
@@ -93,8 +85,38 @@ resource "aws_cloudwatch_metric_alarm" "main" {
   comparison_operator = "GreaterThanThreshold"
   threshold           = each.value.above
   period              = 60
-  evaluation_periods  = try(each.value.missing, "") == "breaching" ? 2 : 1 # one late report is no reason for a mail
-  treat_missing_data  = try(each.value.missing, "notBreaching")            # e.g. no 5xx at all is reported as no data
+  evaluation_periods  = 1
+  treat_missing_data  = "notBreaching" # e.g. no 5xx at all is reported as no data
   alarm_actions       = [aws_sns_topic.alarms.arn]
   ok_actions          = [aws_sns_topic.alarms.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "waiting" {
+  for_each            = local.waiting
+  alarm_name          = "${var.name}-${each.key}"
+  alarm_description   = each.value.why
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 120
+  evaluation_periods  = 2 # one late report is no reason for a mail
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+
+  # A minute without reports counts as a very old one: the service is not working. treat_missing_data alone
+  # took 8 minutes in our test, because CloudWatch first looks for older reports.
+  metric_query {
+    id          = "filled"
+    expression  = "FILL(oldest, 9999)"
+    label       = "Age of the oldest one in seconds, or 9999 without reports"
+    return_data = true
+  }
+  metric_query {
+    id = "oldest"
+    metric {
+      namespace   = var.name
+      metric_name = "${each.key}-oldest-seconds"
+      stat        = "Maximum"
+      period      = 60
+    }
+  }
 }

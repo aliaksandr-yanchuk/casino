@@ -137,7 +137,7 @@ $0.10 per hour more, and a deploy that replaces all services at once needs 9 vCP
 |---|---|---|---|
 | Switched off both wallets, then sent 5 bets | Bets that stay open | about 4 minutes | All 5 rolled back once the wallets were back |
 | Blocked the wallet from the queue | Events that are not sent | about 4½ minutes | All 25 completed, and reporting caught up |
-| Switched off both wallets | Events that are not sent, because of *no reports* | **about 8 minutes** after the last report | |
+| Switched off both wallets | Events that are not sent, because of *no reports* | about 8 minutes after the last report. **Since fixed**, see below | |
 
 Both alarms also reached us by mail.
 
@@ -148,8 +148,11 @@ Both alarms also reached us by mail.
    open, no money moved, and after the fix recovery closed all 60 open rounds by itself. The Terraform code now
    creates the wallet first, and the second deployment needed no manual fix. *No alarm fired* the first time:
    the wallet had no errors, it just got no calls. That is why the alarm for open bets exists.
-2. **"No reports" is noticed late.** The alarm needs two minutes without reports, but took about eight. A
-   service that is completely down should have a faster alarm, for example on the number of running tasks.
+2. **"No reports" was noticed late.** The alarm should need two minutes without reports, but took about eight,
+   because CloudWatch first looks for older reports. Now a minute without reports counts as a very old one
+   (`FILL` in `alarms.tf`). We compared both on AWS with simulated reports, stopped four times: the old alarm took
+   7½ to 8 minutes, the new one 2½ to 3. It gave no false alarm in about 1½ hours of normal reports. The new alarm
+   has not run with the real services yet.
 3. **A new deployment sends two false alarms**, because nothing reports before the services run. Both cleared
    within about two minutes.
 4. **Stopping takes time.** The wallets ran on for over a minute after they had left the load balancer, and bets
