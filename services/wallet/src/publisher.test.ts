@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { CreateQueueCommand, DeleteQueueCommand, ReceiveMessageCommand, type SendMessageBatchCommand, SQSClient } from '@aws-sdk/client-sqs';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { WalletEvent } from '@casino/shared';
-import { publishBatch, type Queue } from './publisher.ts';
+import { publishBatch, reportUnsentEvents, type Queue } from './publisher.ts';
 import { app, closeTestApp, expectError, moneyBody, newFundedPlayer, newId, pool, post, rollbackBody } from './test-helpers.ts';
 
 const sqs = new SQSClient({ endpoint: 'http://localhost:9324' });
@@ -100,4 +100,47 @@ it('marks only the events that SQS accepted', async () => {
   const refuseAll = { send: async () => ({ Successful: [], Failed: [{ Id: '1', Code: 'busy', SenderFault: false }] }) };
   expect(await publishBatch(pool, { url: queue.url, sqs: refuseAll as never }, app.log)).toBe(false);
   expect(await unsent(playerId)).toBe(1);
+});
+
+it('reports how long the oldest event has been waiting', async () => {
+  const playerId = await newFundedPlayer(1000);
+  const client = await pool.connect();
+  const report = async () => {
+    const info = vi.fn();
+    await reportUnsentEvents(client, { info });
+    expect(info).toHaveBeenCalledWith({ oldestSeconds: expect.any(Number) }, 'unsent events');
+    return info.mock.calls[0]![0].oldestSeconds as number;
+  };
+  try {
+    await client.query('BEGIN'); // undone below, so other tests never see the old entry
+    // Entries can't be changed, so add one that is already old. ID -1: older than those of other tests.
+    await client.query(
+      `INSERT INTO ledger_entries (id, player_id, transaction_id, type, amount, currency, balance_after, created_at)
+       VALUES (-1, $1, $2, 'deposit', 1, 'EUR', 1001, now() - interval '5 minutes')`,
+      [playerId, newId('old')],
+    );
+    await client.query('INSERT INTO outbox (entry_id) VALUES (-1)');
+    expect(await report()).toBe(300);
+
+    await client.query('UPDATE outbox SET sent_at = now() WHERE entry_id = -1');
+    expect(await report()).toBeLessThan(60); // at most what other tests have just added
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+});
+
+it('reports 0 when nothing is waiting', async () => {
+  const info = vi.fn();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Empty, and hides the real one, which other tests fill at the same time.
+    await client.query('CREATE TEMP TABLE outbox (entry_id bigint, sent_at timestamptz) ON COMMIT DROP');
+    await reportUnsentEvents(client, { info });
+    expect(info).toHaveBeenCalledWith({ oldestSeconds: 0 }, 'unsent events');
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
 });

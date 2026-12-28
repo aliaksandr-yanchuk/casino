@@ -8,14 +8,31 @@ resource "aws_sns_topic_subscription" "alarms" {
   endpoint  = var.alarm_email
 }
 
-# The game server logs the age of its oldest open round every 30 seconds. This makes a metric of it.
-resource "aws_cloudwatch_log_metric_filter" "open_rounds" {
-  name           = "${var.name}-open-rounds"
-  log_group_name = aws_cloudwatch_log_group.service["game"].name
-  pattern        = "{ $.msg = \"open rounds\" }"
+# Things that must not wait long. Every 30 seconds a service logs `message` with the age of the oldest one,
+# in the field oldestSeconds. This makes a metric and an alarm of each.
+locals {
+  waiting = {
+    open-rounds = {
+      service = "game"
+      message = "open rounds"
+      why     = "A bet has been open for over 2 minutes, or no game server reports. Recovery normally needs seconds."
+    }
+    unsent-events = {
+      service = "wallet"
+      message = "unsent events"
+      why     = "An event has been unsent for over 2 minutes, or no wallet reports. Bets work, but reporting is out of date."
+    }
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "waiting" {
+  for_each       = local.waiting
+  name           = "${var.name}-${each.key}"
+  log_group_name = aws_cloudwatch_log_group.service[each.value.service].name
+  pattern        = "{ $.msg = \"${each.value.message}\" }"
   metric_transformation {
     namespace = var.name
-    name      = "OldestOpenRoundSeconds"
+    name      = "${each.key}-oldest-seconds"
     value     = "$.oldestSeconds"
   }
 }
@@ -40,11 +57,11 @@ locals {
       }
     },
     {
-      open-rounds = {
-        why        = "A bet has been open for over 2 minutes, or no game server reports. Recovery normally needs seconds."
-        namespace  = var.name, metric = "OldestOpenRoundSeconds", statistic = "Maximum", above = 120
+      for name, waiting in local.waiting : name => {
+        why        = waiting.why
+        namespace  = var.name, metric = "${name}-oldest-seconds", statistic = "Maximum", above = 120
         dimensions = {}
-        missing    = "breaching" # no reports: no game server is working
+        missing    = "breaching" # no reports: the service is not working
       }
     },
     {

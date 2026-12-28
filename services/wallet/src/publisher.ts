@@ -1,10 +1,11 @@
 import { SendMessageBatchCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
-import type { WalletEvent } from '@casino/shared';
+import { startLoop, type WalletEvent } from '@casino/shared';
 import { inTransaction } from './ledger.ts';
 
 const BATCH = 10; // the most SQS accepts in one call
+const REPORT_INTERVAL_MS = 30_000;
 const SEND_TIMEOUT_MS = 2000; // below idle_in_transaction_session_timeout: we send inside a transaction
 
 export interface Queue {
@@ -53,6 +54,24 @@ export async function publishBatch(pool: pg.Pool, queue: Queue, log: FastifyBase
     await client.query('UPDATE outbox SET sent_at = now() WHERE entry_id = ANY($1::bigint[])', [sent]);
     return sent.length === BATCH;
   });
+}
+
+// infra/alarms.tf reads this log line: it raises an alarm if an event waits too long, or if the line stops
+// coming. Looks at one row only, because after a long outage there may be millions.
+export async function reportUnsentEvents(db: Pick<pg.Pool, 'query'>, log: Pick<FastifyBaseLogger, 'info'>): Promise<void> {
+  const { rows } = await db.query<{ oldestSeconds: number }>(
+    `SELECT COALESCE((
+       SELECT EXTRACT(EPOCH FROM now() - e.created_at)
+         FROM outbox o JOIN ledger_entries e ON e.id = o.entry_id
+        WHERE o.sent_at IS NULL ORDER BY o.entry_id LIMIT 1
+     ), 0)::int AS "oldestSeconds"`,
+  );
+  log.info(rows[0]!, 'unsent events');
+}
+
+// Not part of the publishing loop, so that it still reports when publishing hangs.
+export function startUnsentEventsReport(pool: pg.Pool, log: FastifyBaseLogger): () => Promise<void> {
+  return startLoop('unsent events report', REPORT_INTERVAL_MS, log, () => reportUnsentEvents(pool, log));
 }
 
 function toEvent(row: UnsentRow): WalletEvent {

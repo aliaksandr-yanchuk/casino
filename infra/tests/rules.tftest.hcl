@@ -147,21 +147,32 @@ run "a_database_failover_does_not_restart_the_services" {
   }
 }
 
-run "stuck_bets_raise_an_alarm" {
-  assert {
-    condition = (
-      strcontains(file("../services/game/src/recovery.ts"), "log.info(rows[0]!, '${regex("msg = \"([^\"]+)\"", aws_cloudwatch_log_metric_filter.open_rounds.pattern)[0]}');") &&
-      strcontains(file("../services/game/src/recovery.ts"), "AS \"${trimprefix(aws_cloudwatch_log_metric_filter.open_rounds.metric_transformation[0].value, "$.")}\"")
-    )
-    error_message = "The log line in recovery.ts and the filter in alarms.tf must match, or the alarm sees nothing."
+run "whatever_waits_too_long_raises_an_alarm" {
+  variables {
+    reported_in = {
+      open-rounds   = "../services/game/src/recovery.ts"
+      unsent-events = "../services/wallet/src/publisher.ts"
+    }
   }
   assert {
-    condition = (
-      aws_cloudwatch_metric_alarm.main["open-rounds"].metric_name == aws_cloudwatch_log_metric_filter.open_rounds.metric_transformation[0].name &&
-      aws_cloudwatch_metric_alarm.main["open-rounds"].namespace == aws_cloudwatch_log_metric_filter.open_rounds.metric_transformation[0].namespace &&
-      aws_cloudwatch_metric_alarm.main["open-rounds"].treat_missing_data == "breaching"
-    )
-    error_message = "The alarm must watch the filter's metric, and also fire when there are no reports."
+    condition = keys(var.reported_in) == keys(aws_cloudwatch_log_metric_filter.waiting) && alltrue([
+      for name, filter in aws_cloudwatch_log_metric_filter.waiting : (
+        strcontains(file(var.reported_in[name]), "log.info(rows[0]!, '${regex("msg = \"([^\"]+)\"", filter.pattern)[0]}');") &&
+        strcontains(file(var.reported_in[name]), "AS \"${trimprefix(filter.metric_transformation[0].value, "$.")}\"") &&
+        filter.log_group_name == "/${var.name}/${split("/", var.reported_in[name])[2]}"
+      )
+    ])
+    error_message = "The log lines in the services and the filters in alarms.tf must match, or the alarms see nothing."
+  }
+  assert {
+    condition = alltrue([
+      for name, filter in aws_cloudwatch_log_metric_filter.waiting : (
+        aws_cloudwatch_metric_alarm.main[name].metric_name == filter.metric_transformation[0].name &&
+        aws_cloudwatch_metric_alarm.main[name].namespace == filter.metric_transformation[0].namespace &&
+        aws_cloudwatch_metric_alarm.main[name].treat_missing_data == "breaching"
+      )
+    ])
+    error_message = "Each alarm must watch its filter's metric, and also fire when there are no reports."
   }
 }
 

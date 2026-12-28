@@ -126,7 +126,7 @@ has. No duplicate events occurred on AWS.
 
 It is a first version for a test account, so it has less than the diagram above: no WAF, HTTPS, EventBridge
 or scheduled reconciliation, and one NAT gateway instead of one per zone. Its alarms cover bets that stay open,
-dead letters, old unread events, server errors and database connections. [infra/README.md](../infra/README.md) lists what is
+events that are not sent, dead letters, old unread events, server errors and database connections. [infra/README.md](../infra/README.md) lists what is
 only acceptable in a sandbox.
 
 ## Monitoring
@@ -136,7 +136,7 @@ only acceptable in a sandbox.
 | Any reconciliation mismatch | Money is wrong: someone looks at it now |
 | Wallet calls under 300 ms fall below 99.9% | Our service target |
 | Open rounds older than 2 minutes, or no reports of them (in the Terraform code) | A credit or rollback is stuck, or no game server works |
-| Age of the oldest unsent outbox row | The publisher has stopped |
+| Oldest unsent event older than 2 minutes, or no reports (in the Terraform code) | The publisher has stopped, or no wallet works |
 | Any message in a DLQ | A consumer cannot handle an event |
 | Database connections, and time waiting for locks | Early signs of overload |
 
