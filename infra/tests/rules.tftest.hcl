@@ -7,32 +7,33 @@ mock_provider "aws" {
   }
   # The provider checks the format of ARNs, so the simulated ones must look real.
   mock_resource "aws_lb" {
-    defaults = { arn = "arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/casino/1" }
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-northeast-1:123456789012:loadbalancer/app/casino/1" }
   }
   mock_resource "aws_lb_target_group" {
-    defaults = { arn = "arn:aws:elasticloadbalancing:eu-central-1:123456789012:targetgroup/casino/1" }
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-northeast-1:123456789012:targetgroup/casino/1" }
   }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::123456789012:role/casino" }
   }
   mock_resource "aws_ecs_task_definition" {
-    defaults = { arn = "arn:aws:ecs:eu-central-1:123456789012:task-definition/casino:1" }
+    defaults = { arn = "arn:aws:ecs:ap-northeast-1:123456789012:task-definition/casino:1" }
   }
   mock_resource "aws_sns_topic" {
-    defaults = { arn = "arn:aws:sns:eu-central-1:123456789012:casino" }
+    defaults = { arn = "arn:aws:sns:ap-northeast-1:123456789012:casino" }
   }
   mock_resource "aws_service_discovery_http_namespace" {
-    defaults = { arn = "arn:aws:servicediscovery:eu-central-1:123456789012:namespace/ns-1" }
+    defaults = { arn = "arn:aws:servicediscovery:ap-northeast-1:123456789012:namespace/ns-1" }
   }
   mock_resource "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:casino" }
+    defaults = { arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:casino" }
   }
   mock_resource "aws_sqs_queue" {
-    defaults = { arn = "arn:aws:sqs:eu-central-1:123456789012:casino" }
+    defaults = { arn = "arn:aws:sqs:ap-northeast-1:123456789012:casino" }
   }
 }
 
 variables {
+  account_id   = "123456789012"
   allowed_cidr = "203.0.113.7/32"
   image_tag    = "test"
   alarm_email  = "alarms@example.com"
@@ -106,6 +107,21 @@ run "each_service_has_only_its_own_permissions" {
   assert {
     condition     = alltrue([for policy in aws_iam_role_policy.service : !strcontains(policy.policy, "*")])
     error_message = "No wildcards in the services' permissions."
+  }
+}
+
+run "only_the_tunnel_can_be_entered" {
+  assert {
+    condition     = alltrue([for service in aws_ecs_service.service : service.enable_execute_command != true])
+    error_message = "Nobody may open a session in a running service."
+  }
+  assert {
+    condition     = alltrue([for action in jsondecode(aws_iam_role_policy.tunnel.policy).Statement[0].Action : startswith(action, "ssmmessages:")])
+    error_message = "The tunnel may only open sessions."
+  }
+  assert {
+    condition     = !strcontains(aws_ecs_task_definition.tunnel.container_definitions, "secrets")
+    error_message = "The tunnel must not know the database password."
   }
 }
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { runLoad } from './load.ts';
+import { local, ready, runLoad } from './load.ts';
 
 const FAULTS = { FAULT_ERROR_RATE: '0.05', FAULT_LOST_RESPONSE_RATE: '0.05', FAULT_DELAY_MS: '1200' };
 const NO_FAULTS = { FAULT_ERROR_RATE: '0', FAULT_LOST_RESPONSE_RATE: '0', FAULT_DELAY_MS: '0' };
@@ -16,18 +16,8 @@ const startWallet = (faults: object) => compose(['up', '-d', '--no-deps', 'walle
 // after a freeze Docker still calls Postgres unhealthy, and would refuse to start what depends on it.
 const start = (service: string) => compose(['up', '-d', '--no-deps', '--no-recreate', service]);
 
-// /ready also checks the service's database.
-const walletReady = () => ready('http://localhost:3001/ready');
-const gameReady = () => ready('http://localhost:3002/ready');
-
-async function ready(url: string): Promise<void> {
-  for (let i = 0; i < 60; i++) {
-    const ok = await fetch(url).then((r) => r.ok, () => false);
-    if (ok) return;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`${url} did not become ready within 30 s`);
-}
+const walletReady = () => ready(local.walletUrl);
+const gameReady = () => ready(local.gameUrl);
 
 // SIGKILL: no clean shutdown. Open transactions are cut off and memory is lost.
 async function killAndRestart(service: string, waitUntilReady = async () => {}): Promise<void> {
@@ -71,7 +61,7 @@ try {
   console.log('Starting the wallet with faults:', FAULTS);
   startWallet(FAULTS);
   await walletReady();
-  await runLoad('chaos', async () => {
+  const disrupt = async () => {
     await killAndRestart('wallet', walletReady);
     await killAndRestart('postgres', walletReady); // both services must reconnect by themselves
     await freeze('postgres');
@@ -79,7 +69,8 @@ try {
     // The queue is frozen, not killed: ElasticMQ would lose its messages, which real SQS doesn't. The
     // wallet can't tell whether its events arrived, sends them again, and so creates duplicates.
     await Promise.all([killAndRestart('game', gameReady), killAndRestart('reporting'), freeze('queue')]);
-  });
+  };
+  await runLoad('chaos', local, { onHalfway: disrupt });
 } finally {
   restoreAll();
   await walletReady(); // so the next command doesn't hit a restarting wallet

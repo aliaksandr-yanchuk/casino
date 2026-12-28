@@ -14,6 +14,8 @@
     "dev:reporting": "pnpm --filter @casino/reporting dev",
     "load": "node scripts/load.ts",
     "chaos": "node scripts/chaos.ts",
+    "load:aws": "node scripts/aws.ts",
+    "chaos:aws": "node scripts/chaos-aws.ts",
     "reconcile": "node scripts/reconcile.ts"
   },
   "devDependencies": {

@@ -26,6 +26,7 @@ terraform test          # the rules in tests/rules.tftest.hcl, against a simulat
 | `queue.tf` | the event queue and its dead-letter queue |
 | `permissions.tf` | one role per service |
 | `alarms.tf` | alarms, sent by mail |
+| `tunnel.tf` | the way into the private database for the test scripts; not running normally |
 
 ```
 you ──> load balancer ──> wallet (2) ──┬──> Postgres (Multi-AZ)
@@ -36,22 +37,65 @@ you ──> load balancer ──> wallet (2) ──┬──> Postgres (Multi-AZ
 
 ## Deploy (not tried yet)
 
-This costs money for as long as it runs, mainly for the database, the load balancer, the NAT gateway and
-the containers. Check the prices first, and destroy it afterwards.
+About $0.34 per hour in Tokyo (list prices of December 2026, without tax), or $8 for a forgotten day, mostly
+for the containers, the database and the NAT gateway. Destroy it when you are done.
 
-1. Create `infra/terraform.tfvars` (git ignores it):
+You need Docker, the AWS CLI 2.32 or newer, its
+[session manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html),
+and an IAM user with `AdministratorAccess` in a test account. The free plan is not enough: it only allows a
+smaller database.
+
+1. Sign in. This opens the browser, and no permanent key is stored. Terraform and the scripts only ever use
+   this profile, and stop if it belongs to another account than `account_id`:
+   ```sh
+   aws configure set region ap-northeast-1 --profile casino
+   aws login --profile casino
+   aws sts get-caller-identity --profile casino
+   ```
+2. Check the limits that new accounts may have: at least 6 vCPUs for Fargate (a deploy needs 5, the tunnel
+   a quarter), and Postgres 18 on our instance size with a copy in a second zone:
+   ```sh
+   aws service-quotas get-service-quota --service-code fargate --quota-code L-3032A538 \
+     --query Quota.Value --profile casino
+   aws rds describe-orderable-db-instance-options --engine postgres --db-instance-class db.t4g.small \
+     --query 'OrderableDBInstanceOptions[?MultiAZCapable && starts_with(EngineVersion, `18`)].EngineVersion' \
+     --profile casino
+   ```
+3. Create `infra/terraform.tfvars` (git ignores it):
    ```hcl
-   allowed_cidr = "<your address>/32"
+   account_id   = "<12 digits>"
+   allowed_cidr = "<your address>/32" # curl https://checkip.amazonaws.com
    image_tag    = "<git commit>"
    alarm_email  = "<your address>"
    ```
-2. `terraform init`, then create only the image repositories, because the services can't start without images:
-   `terraform apply -target=aws_ecr_repository.service`
-3. Build each service (`docker build --build-arg SERVICE=wallet .`), tag it with `image_tag`, and push it to
-   its repository from `terraform output repositories`.
-4. `terraform plan`, read it, then `terraform apply`.
-5. Confirm the mail from AWS, or no alarm will reach you.
-6. When finished: `terraform destroy`. **This deletes the database and all its data.**
+4. Create only the image repositories, because the services can't start without images:
+   ```sh
+   terraform init
+   terraform apply -target=aws_ecr_repository.service
+   ```
+5. Build and push the images, from the project's folder. On an Apple Silicon Mac, because the containers run
+   on ARM:
+   ```sh
+   registry=<account_id>.dkr.ecr.ap-northeast-1.amazonaws.com
+   aws ecr get-login-password --profile casino | docker login --username AWS --password-stdin $registry
+   for service in wallet game reporting; do
+     docker build --build-arg SERVICE=$service -t $registry/casino/$service:<image_tag> .
+     docker push $registry/casino/$service:<image_tag>
+   done
+   ```
+6. `terraform plan -out=casino.tfplan`, read it, then `terraform apply casino.tfplan`.
+7. Confirm the mail from AWS, or no alarm will reach you.
+8. Test it, from the project's folder. Both start a small container as a tunnel to the private database, to
+   check the ledger afterwards, and stop it at the end:
+   ```sh
+   pnpm load:aws
+   pnpm chaos:aws   # stops the wallets, forces a database failover, stops game and reporting
+   ```
+9. `terraform destroy`. **This deletes the database and all its data.** Then look for leftovers, e.g. in
+   Billing the next day.
+
+`pnpm chaos:aws` is gentler than `pnpm chaos` in three ways: ECS asks the containers to stop before it kills
+them, the wallet has no artificial faults, and SQS can't be frozen.
 
 If the services can't log in to the database after an apply that failed halfway, increase
 `password_version` in `database.tf` and apply again.

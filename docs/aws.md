@@ -117,6 +117,7 @@ collector, without changing the services' own code.
 2. ~~Add the outbox, publisher and one example consumer locally.~~ Done.
 3. ~~Write the infrastructure as code.~~ Done with Terraform, not deployed.
 4. Deploy to a test account and repeat the chaos run with a real RDS failover.
+   Prepared: [the steps](../infra/README.md#deploy-not-tried-yet) and `pnpm chaos:aws`, rehearsed only against a stand-in for AWS.
 
 ## Open questions
 

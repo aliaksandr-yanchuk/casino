@@ -14,7 +14,9 @@ terraform {
 }
 
 provider "aws" {
-  region = var.region
+  region              = var.region
+  profile             = "casino" # never the default login, which may belong to another company
+  allowed_account_ids = [var.account_id]
   default_tags {
     tags = { Project = var.name }
   }

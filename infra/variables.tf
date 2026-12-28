@@ -1,6 +1,15 @@
+variable "account_id" {
+  description = "The only AWS account Terraform may touch. With any other login it stops before doing anything."
+  type        = string
+  validation {
+    condition     = can(regex("^\\d{12}$", var.account_id))
+    error_message = "An AWS account number has 12 digits."
+  }
+}
+
 variable "region" {
   type    = string
-  default = "eu-central-1"
+  default = "ap-northeast-1" # Tokyo
 }
 
 variable "name" {

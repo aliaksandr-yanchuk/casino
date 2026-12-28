@@ -32,25 +32,24 @@ export async function reconcile(pool: pg.Pool, prefix = ''): Promise<string[]> {
   ];
 }
 
+export const localDatabase = () =>
+  new pg.Pool({ connectionString: process.env.DATABASE_URL ?? 'postgres://wallet:wallet@localhost:5432/wallet' });
+
 // Prints the result; a mismatch makes the process exit with code 1.
-export async function runReconcile(prefix = ''): Promise<void> {
-  const pool = new pg.Pool({
-    connectionString: process.env.DATABASE_URL ?? 'postgres://wallet:wallet@localhost:5432/wallet',
-  });
-  try {
-    const { rows } = await pool.query<{ players: string; entries: string }>(
-      `SELECT (SELECT COUNT(*) FROM accounts WHERE starts_with(player_id, $1)) AS players,
-              (SELECT COUNT(*) FROM ledger_entries WHERE starts_with(player_id, $1)) AS entries`,
-      [prefix],
-    );
-    const problems = await reconcile(pool, prefix);
-    console.log(`\nReconciliation: ${rows[0]!.players} players, ${rows[0]!.entries} ledger entries`);
-    for (const problem of problems) console.log(`  ${problem}`);
-    console.log(`  ${problems.length} mismatches`);
-    if (problems.length > 0) process.exitCode = 1;
-  } finally {
-    await pool.end();
-  }
+export async function runReconcile(pool: pg.Pool, prefix = ''): Promise<void> {
+  const { rows } = await pool.query<{ players: string; entries: string }>(
+    `SELECT (SELECT COUNT(*) FROM accounts WHERE starts_with(player_id, $1)) AS players,
+            (SELECT COUNT(*) FROM ledger_entries WHERE starts_with(player_id, $1)) AS entries`,
+    [prefix],
+  );
+  const problems = await reconcile(pool, prefix);
+  console.log(`\nReconciliation: ${rows[0]!.players} players, ${rows[0]!.entries} ledger entries`);
+  for (const problem of problems) console.log(`  ${problem}`);
+  console.log(`  ${problems.length} mismatches`);
+  if (problems.length > 0) process.exitCode = 1;
 }
 
-if (import.meta.main) await runReconcile(process.argv[2]);
+if (import.meta.main) {
+  const pool = localDatabase();
+  await runReconcile(pool, process.argv[2]).finally(() => pool.end());
+}

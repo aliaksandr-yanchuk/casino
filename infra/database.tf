@@ -18,6 +18,9 @@ ephemeral "random_password" "database" {
 
 resource "aws_secretsmanager_secret" "database" {
   name_prefix = "${var.name}-database-password-"
+
+  # shortcut: `terraform destroy` deletes it at once. With real money, keep the default of 30 days.
+  recovery_window_in_days = 0
 }
 
 resource "aws_secretsmanager_secret_version" "database" {
