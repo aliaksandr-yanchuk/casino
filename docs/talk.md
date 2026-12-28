@@ -7,7 +7,7 @@ A 10-minute talk for backend colleagues. The quoted text is what to say, the res
 | 0:00 | 1. The problem | nothing |
 | 1:00 | 2. Three rules | nothing, or a whiteboard |
 | 3:00 | 3. Demo | terminal |
-| 5:15 | 4. What AWS showed | the results table in [aws.md](aws.md#results-on-aws) |
+| 5:15 | 4. What AWS showed | the results in [aws.md](aws.md#results-on-aws) |
 | 6:45 | 5. The AWS sample | lesson 1 in [the comparison](aws-sample-comparison.md#1-two-debits-at-once-can-lose-one) |
 | 8:00 | 6. Discussion | the three questions |
 
@@ -18,7 +18,7 @@ A 10-minute talk for backend colleagues. The quoted text is what to say, the res
 - Start Docker, then `docker compose up -d --build`.
 - Run `pnpm chaos` once. You see that everything works, and get a feeling for the pauses.
 - Make the terminal text large, and turn off notifications.
-- Open the results table and the comparison in two browser tabs.
+- Open the results and the comparison in two browser tabs.
 - The demo needs no internet once the images are built. If it still fails, use [the saved output](#if-the-demo-fails).
 
 ## 1. The problem (1 min)
@@ -92,20 +92,21 @@ Run `pnpm chaos` and start talking at once. When things appear on the screen, on
 
 ## 4. What AWS showed (1 min 30 s)
 
-> Then I put it on real AWS for an hour. All tests had passed on my laptop. And the first test on AWS
-> failed.
+> Then I put it on real AWS. All tests had passed on my laptop. And the first test on AWS failed.
 >
 > The game server could not find the wallet. I had created both at the same moment, and on AWS a service only
 > learns the names that exist when it is deployed. No local test could have shown me that.
 >
 > Two things I found interesting. First, sixty bets were stuck, and no money was lost. After the fix, the
 > system finished all sixty by itself. Second, **no alarm went off**. The wallet had no errors, because it
-> got no calls. So now there is an alarm for bets that stay open too long.
+> got no calls. So I added an alarm for bets that stay open too long. Then I deployed again, switched off the
+> wallets, and four minutes later I had the mail.
 >
 > After that I forced a real database failover, while bets were running. The wallet had no database for
 > fifteen seconds. Six and a half thousand bets, zero mismatches.
 >
-> We did miss the speed target there too. I think the containers were too small, but I haven't proven it.
+> We missed the speed target there too. I doubled the CPU, and it got clearly better. But only one of three
+> runs met the target. So small containers were only part of the problem, and I don't know the rest yet.
 
 ## 5. The AWS sample (1 min 15 s)
 

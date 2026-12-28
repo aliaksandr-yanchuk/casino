@@ -21,7 +21,7 @@ below are lessons, not criticism.
 | Scaling with spiky traffic | **Strong:** serverless, scales on demand | Not addressed |
 | Login and permissions | **Strong:** Cognito for players, IAM for services | No login. One minimal IAM role per service in the Terraform code |
 | Encryption and backups | **Strong:** encrypted tables, point-in-time recovery | None locally. Encryption, TLS and backups are in the Terraform code |
-| Infrastructure as code | **Yes, with deployment steps** | Terraform, deployed once to a test account |
+| Infrastructure as code | **Yes, with deployment steps** | Terraform, deployed twice to a test account |
 | Correct balance under concurrency | No protection | **Row lock, tested with parallel debits** |
 | Safe retries | No transaction ID | **Same ID, booked once** |
 | Player's app sends a bet twice | Two bets: the server creates a new bet ID each time | **One round: the app sends the same request ID** |
@@ -90,8 +90,8 @@ a handful of fixed operations, so plain HTTP is enough.
 
 ## What our sandbox does not prove
 
-- It has never run under production traffic. It ran [on AWS for one test](aws.md#results-on-aws), with load from
-  one laptop. No money was wrong, but it missed our speed target.
+- It has never run under production traffic. It ran [on AWS for two short tests](aws.md#results-on-aws), with
+  load from one laptop. No money was wrong, but it did not meet our speed target reliably.
 - It has no authentication, real payments, or regulatory features such as player limits.
 
 The full list of changes needed is in [the AWS design](aws.md#what-must-change-before-the-code-could-run-there).

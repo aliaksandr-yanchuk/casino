@@ -1,7 +1,7 @@
 # AWS infrastructure
 
 Terraform code for running the sandbox on AWS, following [the design](../docs/aws.md).
-It was deployed once to a test account, tested and deleted: see [the results](../docs/aws.md#results-on-aws).
+It was deployed twice to a test account, tested and deleted: see [the results](../docs/aws.md#results-on-aws).
 
 ## Check it
 
@@ -87,7 +87,8 @@ smaller database.
 6. `terraform plan -out=casino.tfplan`, read it, then `terraform apply casino.tfplan`. It takes about
    15 minutes, mostly for the database. Terraform also runs the `migrate` task, and starts the services only if
    it succeeds. If not, its log is in `/casino/wallet`.
-7. Confirm the mail from AWS, or no alarm will reach you.
+7. Confirm the mail from AWS, or no alarm will reach you. The alarms for open bets and unsent events may fire
+   once at the start, because nothing reports yet. They clear within minutes.
 8. Test it, from the project's folder. Both start a small container as a tunnel to the private database, to
    check the ledger afterwards, and stop it at the end:
    ```sh
