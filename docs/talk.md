@@ -138,13 +138,13 @@ Write down the answers: they are a good list for your first weeks.
 ## Questions you may get
 
 **Can this go to production?**
-No. It has no login and no HTTPS, and the balance check does not run on a schedule. It is a practice project.
+No. It has no login for players or providers and no HTTPS, and the balance check does not run on a schedule. It is a practice project.
 The list of what is missing is in [aws.md](aws.md#what-must-change-before-the-code-could-run-there).
 
 **Is this really microservices?**
-Yes, three small ones. Each has its own tables, and they talk over HTTP and events. They still share one
-database server, to keep it simple, but each has its own login and can't touch the tables of the others. In production I would separate the wallet first, because it
-holds the money.
+Yes, three small ones. Each has its own tables, and they talk over HTTP and events. They share one database
+server, to keep it simple. But each has its own database login, so it can't touch the tables of the others. In
+production I would move the wallet to its own server first, because it holds the money.
 
 **Why Postgres and not DynamoDB?**
 The ledger line, the balance and the round rules change together in one transaction, and that is simple in
